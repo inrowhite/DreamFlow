@@ -2,12 +2,14 @@
 import { defineStore } from 'pinia'
 import { NConfigProvider, darkTheme, NEmpty } from 'naive-ui'
 
+import { connect, connected, problem } from './service'
+void connect()
 const workspace = defineStore('workspace', { state: () => ({ name: '世界' }) })()
 </script>
 
 <template>
   <n-config-provider :theme="darkTheme">
-    <main data-ready>
+    <main :data-ready="connected || undefined">{{ problem }}
       <h1>DreamFlow · {{ workspace.name }}</h1>
       <n-empty description="尚未创建世界" />
     </main>

@@ -1,0 +1,111 @@
+using DreamFlow.Core;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Connections;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using System.Net;
+using System.Security.Cryptography;
+
+namespace DreamFlow;
+
+sealed class Changes : Hub { }
+
+sealed class LocalServer : IDisposable
+{
+    readonly WebApplication app;
+    readonly Profile profile;
+    public Uri Home { get; }
+    public const string Header = "X-DreamFlow-Session";
+    public string Key { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+
+    public LocalServer(Profile profile, bool verify = false)
+    {
+        this.profile = profile;
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
+        {
+            ContentRootPath = AppContext.BaseDirectory, WebRootPath = "wwwroot"
+        });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options =>
+        {
+            options.Limits.MaxRequestBodySize = 2 * 1024 * 1024;
+            options.Listen(IPAddress.Loopback, 0);
+        });
+        builder.Services.AddSignalR();
+        app = builder.Build();
+        app.Use(Protect);
+        app.UseDefaultFiles();
+        app.UseStaticFiles();
+        app.MapHub<Changes>("/changes", o => o.Transports = HttpTransportType.LongPolling);
+        app.MapGet("/api/status", () => new { version = "0.1.0-alpha.1", directory = profile.Root });
+        if (verify)
+            app.MapGet("/api/fault", (HttpContext ctx) => Task.FromException(new Exception(ctx.Request.QueryString.Value)));
+        app.StartAsync().GetAwaiter().GetResult();
+        Home = new Uri(app.Urls.Single());
+    }
+
+    async Task Protect(HttpContext context, RequestDelegate next)
+    {
+        var request = context.Request;
+        string origin = request.Headers.Origin.ToString();
+        string expected = $"127.0.0.1:{context.Connection.LocalPort}";
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers.ContentSecurityPolicy =
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+        if (request.Host.Value != expected || request.Headers[Header].ToString() != Key ||
+            ((origin.Length != 0 || request.Method != "GET") && origin != $"http://{expected}") ||
+            request.Headers["Sec-Fetch-Site"].ToString() is "cross-site" or "same-site")
+        {
+            context.Response.StatusCode = 403;
+            await context.Response.WriteAsJsonAsync(new { error = "会话无效，请重新打开应用。" });
+            return;
+        }
+        try { await next(context); }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
+        catch (Exception)
+        {
+            try
+            {
+                await File.AppendAllTextAsync(Path.Combine(profile.Root, "Logs", "service.log"),
+                    $"{DateTimeOffset.UtcNow:O} request_failed\n");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (context.Response.HasStarted) { context.Abort(); return; }
+            context.Response.StatusCode = 500;
+            await context.Response.WriteAsJsonAsync(new { error = "本机操作失败，请检查磁盘空间和目录权限后重试。" });
+        }
+    }
+
+    public async Task Verify(string previous)
+    {
+        using var client = new HttpClient { BaseAddress = Home };
+        using var fault = new HttpRequestMessage(HttpMethod.Get, "/api/fault?sample=private-marker");
+        fault.Headers.Add(Header, Key);
+        using var response = await client.SendAsync(fault);
+        var report = await File.ReadAllTextAsync(Path.Combine(profile.Root, "Logs", "service.log"))
+            + await response.Content.ReadAsStringAsync();
+        if ((int)response.StatusCode != 500 || report.Contains("private-marker") || report.Contains(Key))
+            throw new InvalidOperationException("redaction");
+        foreach (var path in new[] { "/api/status", "/changes/negotiate?negotiateVersion=1" })
+        foreach (var mode in new[] { "missing", "expired", "host", "origin", "valid" })
+        {
+            using var req = new HttpRequestMessage(path.Contains('?') ? HttpMethod.Post : HttpMethod.Get, path);
+            if (mode != "missing") req.Headers.Add(Header, mode == "expired" ? previous : Key);
+            if (mode == "host") req.Headers.Host = "invalid.local";
+            req.Headers.Add("Origin", mode == "origin" ? "https://invalid.local" : Home.GetLeftPart(UriPartial.Authority));
+            using var res = await client.SendAsync(req);
+            if ((int)res.StatusCode != (mode == "valid" ? 200 : 403))
+                throw new InvalidOperationException(mode);
+        }
+    }
+
+    public void Dispose()
+    {
+        app.StopAsync().GetAwaiter().GetResult();
+        app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+}
