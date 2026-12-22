@@ -44,8 +44,15 @@ sealed class LocalServer : IDisposable
         app.MapGet("/api/workspace", () => Workspace.Read(profile));
         app.MapPost("/api/workspace", async (Workspace update, IHubContext<Changes> hub) =>
         {
+            if (update.OperationId == Guid.Empty) return Results.BadRequest(new { error = "缺少保存标识。" });
             if (!update.Save(profile)) return Results.Conflict(new { error = "工作区已改变，请保留草稿并重新打开。" });
-            await hub.Clients.All.SendAsync("saved", update.Revision + 1);
+            // 数据已提交，通知异常不能改变保存结果。
+            try
+            {
+                if (verify) throw new IOException("模拟通知失败");
+                await hub.Clients.All.SendAsync("saved", update.Revision + 1);
+            }
+            catch (Exception) { /* 重连时按数据库修订恢复。 */ }
             return Results.Ok(new { revision = update.Revision + 1 });
         });
         app.MapPost("/api/backup", () => new { name = Path.GetFileName(Backup.Create(profile)) });

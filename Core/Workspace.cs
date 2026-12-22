@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DreamFlow.Core;
 
-public record Workspace(long Revision, JsonElement? State)
+public record Workspace(long Revision, JsonElement? State, Guid OperationId = default)
 {
     static long RevisionOf(Store store) => long.Parse(store.Settings.Single(s => s.Id == "revision").Value);
 
@@ -13,7 +13,8 @@ public record Workspace(long Revision, JsonElement? State)
         {
             using var store = new Store(profile.Database);
             string? json = store.Settings.Find("workspace")?.Value;
-            return new(RevisionOf(store), json is null ? null : JsonSerializer.Deserialize<JsonElement>(json));
+            return new(RevisionOf(store), json is null ? null : JsonSerializer.Deserialize<JsonElement>(json),
+                Guid.TryParse(store.Settings.Find("lastOperation")?.Value, out var id) ? id : Guid.Empty);
         }
     }
 
@@ -23,7 +24,12 @@ public record Workspace(long Revision, JsonElement? State)
         {
             using var store = new Store(profile.Database);
             using var tx = store.Database.BeginTransaction();
-            if (RevisionOf(store) != Revision || State is not { ValueKind: JsonValueKind.Object }) return false;
+            if (State is not { ValueKind: JsonValueKind.Object }) return false;
+            var current = RevisionOf(store);
+            if (OperationId != Guid.Empty && store.Settings.Find("lastOperation")?.Value == OperationId.ToString())
+                return current == Revision + 1 && store.Settings.Find("workspace")?.Value == State.Value.GetRawText();
+            if (current != Revision) return false;
+            Write(store, "lastOperation", OperationId.ToString());
             Write(store, "workspace", State.Value.GetRawText());
             Write(store, "revision", (Revision + 1).ToString());
             store.SaveChanges();

@@ -67,6 +67,12 @@ try
     Recovery.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };
     Check(first.Save(profile) && !first.Save(profile), "stale workspace rejected");
+    var op = first with { Revision = first.Revision + 1, OperationId = Guid.NewGuid() };
+    Check(op.Save(profile) && op.Save(profile) && Workspace.Read(profile).Revision == op.Revision + 1,
+        "idempotent replay");
+    Check(!(op with { OperationId = Guid.NewGuid() }).Save(profile) &&
+        !(op with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 2 }) }).Save(profile),
+        "conflict and changed replay rejected");
     using var reopened = new Store(profile.Database);
     Check(reopened.Messages.Count() == 7, "reopen");
 }

@@ -24,19 +24,28 @@ export function workspace() {
   let revision = 0, dirty = false, pending: Promise<boolean> | undefined
   let timer = 0
 
+  let attempt: { revision:number; operationId:string; state:unknown } | undefined
   async function write() {
-    while (dirty) {
-      dirty = false
+    while (dirty || attempt) {
+      if (!attempt) {
+        dirty = false
+        attempt = { revision, operationId:crypto.randomUUID(), state:JSON.parse(JSON.stringify(ui.$state)) }
+      }
       saveState.value = '保存中'
       try {
-        const result = await api('workspace', { revision, state:ui.$state })
-        revision = result.revision
-        saveState.value = '草稿已保存'
+        const result = await api('workspace', attempt)
+        if (result.revision !== attempt.revision + 1) throw new Error()
       } catch {
-        dirty = true
-        saveState.value = '保存失败，重试'
-        return false
+        const saved = await api('workspace').catch(() => null)
+        if (!saved || saved.revision !== attempt.revision + 1 || saved.operationId !== attempt.operationId) {
+          saveState.value = saved && saved.revision !== attempt.revision
+            ? '保存失败，版本冲突，请保留草稿' : '保存失败，重试'
+          return false
+        }
       }
+      revision = attempt.revision + 1
+      attempt = undefined
+      saveState.value = '草稿已保存'
     }
     return true
   }
@@ -65,7 +74,7 @@ export function workspace() {
 
   async function restore() {
     const saved = await api('workspace')
-    if (dirty || pending || saved.revision < revision) return
+    if (dirty || attempt || pending || saved.revision < revision) return
     revision = saved.revision
     if (saved.state) {
       if (!saved.state.views.every((v: Tab) => worlds.some(w => w.id===v.world && w.branches.some(b => b.id===v.branch))))
@@ -107,7 +116,7 @@ export function workspace() {
     host.saveResult = 'pending'
     flush().then(ok => host.saveResult = ok ? 'ok' : 'error')
   }
-  host.reloadWorkspace = () => { if (!dirty) void restore().catch(() => problem.value='恢复失败，请重试') }
+  host.reloadWorkspace = () => { if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
   changes.onreconnected(() => host.reloadWorkspace?.())
   void start()
   return { ui, view, current, draft, flush, open, close, resize, editor, main, loaded, saveState }

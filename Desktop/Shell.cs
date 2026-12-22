@@ -208,6 +208,27 @@ sealed class Shell : Form
         await Expect("document.body.innerText.includes('保存失败') && area.value.startsWith('测试灵感')", "retain input on failure");
         await Web.ExecuteScriptAsync("window.fetch=realFetch;document.querySelectorAll('footer button')[1].click()");
         await Expect("document.body.innerText.includes('草稿已保存')", "retry");
+        await Web.ExecuteScriptAsync("""
+            window.fetch=async(path,options)=>{
+              if(path!='/api/workspace') return realFetch(path,options);
+              if(options?.method==='POST'){
+                const reply=await realFetch(path,options);
+                if(reply.ok) window.lost=true;
+              }
+              throw new Error();
+            };
+            area.value+='A';area.dispatchEvent(new Event('input'));keypress('s',true)
+            """);
+        await Expect("window.lost && document.body.innerText.includes('保存失败')", "committed response lost");
+        await Web.ExecuteScriptAsync("""
+            window.fetch=realFetch;area.value+='B';area.dispatchEvent(new Event('input'));
+            window.reloadWorkspace()
+            """);
+        await Expect("document.body.innerText.includes('草稿已保存')", "reconnect after lost response");
+        await Web.ExecuteScriptAsync("""
+            realFetch('/api/workspace').then(r=>r.json()).then(r=>window.confirmed=r.state.drafts['1/demo-1/life'].text.endsWith('AB'))
+            """);
+        await Expect("window.confirmed", "later edit committed");
         await Web.ExecuteScriptAsync("document.querySelector('.selected button+button').click()");
         await Expect("!document.querySelector('textarea')?.value", "separate drafts");
         await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[1].click()");
