@@ -1,0 +1,62 @@
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+namespace DreamFlow.Core;
+
+public sealed record Message(string Conversation, long Sequence, string RequestId, string Text);
+public sealed record SourceLink(string SourceVersion, string Target);
+public sealed record Setting(string Id, string Value);
+
+public sealed class Store(string file) : DbContext
+{
+    public DbSet<Message> Messages => Set<Message>();
+    public DbSet<Setting> Settings => Set<Setting>();
+    public DbSet<SourceLink> Sources => Set<SourceLink>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder options) =>
+        options.UseSqlite(new SqliteConnectionStringBuilder
+        {
+            DataSource = file, Pooling = false, DefaultTimeout = 2
+        }.ToString(), sqlite => sqlite.CommandTimeout(2));
+
+    protected override void OnModelCreating(ModelBuilder model)
+    {
+        model.Entity<Message>().HasKey(x => new { x.Conversation, x.Sequence });
+        model.Entity<Message>().HasIndex(x => x.RequestId).IsUnique();
+        model.Entity<SourceLink>().HasKey(x => new { x.Target, x.SourceVersion });
+        model.Entity<SourceLink>().HasIndex(x => x.SourceVersion);
+    }
+
+    public List<Message> Page(string conversation, long? before, int size) =>
+        Messages.AsNoTracking().Where(m => m.Conversation == conversation &&
+            (before == null || m.Sequence < before))
+            .OrderByDescending(m => m.Sequence).Take(Math.Clamp(size, 1, 100)).ToList();
+
+    public static void Initialize(Profile profile)
+    {
+        foreach (var dir in new[] { "Database", "Resources", "Logs", "Temp", "Backups" })
+            Directory.CreateDirectory(Path.Combine(profile.Root, dir));
+        using var db = new Store(profile.Database);
+        db.Database.Migrate();
+        db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL");
+    }
+}
+
+[DbContext(typeof(Store)), Migration("20261222000001_Initial")]
+public sealed class Initial : Migration
+{
+    protected override void Up(MigrationBuilder migration) => migration.Sql("""
+        CREATE TABLE Settings(Id TEXT PRIMARY KEY NOT NULL, Value TEXT NOT NULL);
+        CREATE TABLE Messages(Conversation TEXT NOT NULL, Sequence INTEGER NOT NULL,
+            RequestId TEXT NOT NULL, Text TEXT NOT NULL, PRIMARY KEY(Conversation, Sequence));
+        CREATE UNIQUE INDEX IX_Messages_RequestId ON Messages(RequestId);
+        CREATE TABLE Sources(SourceVersion TEXT NOT NULL, Target TEXT NOT NULL,
+            PRIMARY KEY(Target, SourceVersion));
+        CREATE INDEX IX_Sources_SourceVersion ON Sources(SourceVersion);
+        """);
+
+    protected override void Down(MigrationBuilder migration) =>
+        migration.Sql("DROP TABLE Sources; DROP TABLE Messages; DROP TABLE Settings;");
+}

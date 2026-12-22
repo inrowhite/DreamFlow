@@ -16,6 +16,7 @@ static class Program
         ApplicationConfiguration.Initialize();
         bool smoke = args.Contains("--smoke");
         var profile = smoke ? new Profile(Directory.CreateTempSubdirectory().FullName) : Profile.Current;
+        Store.Initialize(profile);
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
             ContentRootPath = AppContext.BaseDirectory, WebRootPath = "wwwroot"

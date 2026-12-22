@@ -1,0 +1,63 @@
+using DreamFlow.Core;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Data.Sqlite;
+
+static void Check(bool ok, string name)
+{
+    if (!ok) throw new InvalidOperationException(name);
+    Console.WriteLine($"PASS {name}");
+}
+
+if (args.Length == 1)
+{
+    var existing = new Profile(args[0]);
+    Store.Initialize(existing);
+    using var store = new Store(existing.Database);
+    if (!store.Settings.Any())
+    {
+        store.Settings.Add(new("marker", "九州仙途"));
+        store.SaveChanges();
+        Console.WriteLine("seeded");
+    }
+    else Check(store.Settings.Single().Value == "九州仙途", "replacement");
+    return;
+}
+
+var profile = new Profile(Directory.CreateTempSubdirectory("DreamFlow-tests-").FullName);
+try
+{
+    Store.Initialize(profile);
+    using (var db = new Store(profile.Database))
+    {
+        db.Messages.AddRange(Enumerable.Range(1, 5).Select(i => new Message("a", i, $"request{i}", "示例")));
+        db.Messages.Add(new("b", 1, "other", "其他会话"));
+        db.Sources.Add(new("v1", "sample"));
+        db.SaveChanges();
+        var page = db.Page("a", null, 2);
+        db.Messages.Add(new("a", 6, "late", "新消息"));
+        db.SaveChanges();
+        Check(page.Select(x => x.Sequence).SequenceEqual([5L,4L]) &&
+            db.Page("a", page.Last().Sequence, 2).Select(x => x.Sequence).SequenceEqual([3L,2L]), "cursor");
+        db.Database.OpenConnection();
+        using var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.CommandText = "PRAGMA journal_mode";
+        Check((string?)cmd.ExecuteScalar() == "wal", "WAL");
+        cmd.CommandText = "EXPLAIN QUERY PLAN SELECT Target FROM Sources WHERE SourceVersion='v1'";
+        using var reader = cmd.ExecuteReader();
+        Check(reader.Read() && reader.GetString(3).Contains("IX_Sources_SourceVersion"), "source index");
+    }
+    foreach (var duplicate in new[] { new Message("a", 1, "new", ""), new Message("c", 1, "late", "") })
+    {
+        using var db = new Store(profile.Database);
+        db.Messages.Add(duplicate);
+        try { db.SaveChanges(); throw new Exception("duplicate"); }
+        catch (DbUpdateException e) when (e.InnerException is SqliteException { SqliteErrorCode: 19 })
+        {
+            Check(true, "unique");
+        }
+    }
+    Store.Initialize(profile);
+    using var reopened = new Store(profile.Database);
+    Check(reopened.Messages.Count() == 7, "reopen");
+}
+finally { Directory.Delete(profile.Root, true); }
