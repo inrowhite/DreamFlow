@@ -2,7 +2,7 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**当前状态** 正在开发 v0.1.0-alpha.1。
+**当前状态** v0.1.0-alpha.1 已完成办公端验证。可试用窗口与托盘、六页工作区、多标签随手记、手动备份与升级保护。世界和分支为布局示例，角色、聊天、小说正文和模型调用尚未开放。
 
 ## 阅读顺序
 
@@ -27,7 +27,20 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 接手前核对工作区、当前分支、远端提交和开发计划末尾的交接记录。办公端以示例世界和模拟响应为主，家用端验证长期运行及游戏并行。两端使用独立资料库。凭据、私人创作与聊天、数据库、日志和备份不得提交到仓库。
 
-在仓库根目录依次运行 `npm.cmd --prefix Web ci`、`npm.cmd --prefix Web run build`、 `dotnet restore --locked-mode`、`dotnet build --no-restore` 和 `dotnet run --project Desktop --no-build`。末尾追加 `-- --smoke` 自动验证启动与退出。
-运行 `dotnet run --project Checks` 验证临时库。Debug 默认使用本机应用数据下的 DreamFlow.Dev，发布版使用 DreamFlow，环境变量 `DREAMFLOW_DATA` 可指定独立目录。程序更新只替换程序目录。
-在 PowerShell 运行 `. ./example.ps1` 可切换到独立示例目录。Checks/sample.json 仅供模拟测试，未接入在线服务。
-运行 `./package.ps1` 构建并自动启动验证自包含便携包。使用说明见 [便携版](./portable.md)。
+## 在 Windows 上构建与验证
+
+使用 .NET SDK 10.0.405、Node.js 24 和 npm 11。办公端实测 Node.js 24.16.0、npm 11.13.0。在仓库根目录用 PowerShell 运行以下命令。
+
+```powershell
+npm.cmd --prefix Web ci
+npm.cmd --prefix Web run build
+dotnet restore --locked-mode
+dotnet build --no-restore
+dotnet run --project Checks --no-build
+dotnet run --project Desktop --no-build -- --smoke
+dotnet run --project Desktop --no-build
+```
+
+- 前端源码改动后重新构建前端，再运行 dotnet build。Checks 使用独立临时库和 [模拟剧本](./Checks/sample.json)。桌面冒烟测试会在系统临时目录生成独立资料，打开真实窗口，验证界面、备份、托盘与宿主重建后自动退出。
+- Debug 默认使用 `%LOCALAPPDATA%\DreamFlow.Dev`，发布版使用 `%LOCALAPPDATA%\DreamFlow`。可在启动前点源 `. ./example.ps1` 使用独立示例目录，或设置 `DREAMFLOW_DATA` 指向程序目录之外的绝对路径。
+- 运行 `./package.ps1` 生成自包含便携包，脚本会在压缩前验证启动。解压与更新说明见 [便携版](./portable.md)。

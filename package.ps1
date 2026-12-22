@@ -3,7 +3,7 @@ Push-Location $PSScriptRoot
 try {
     $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
     $target = Join-Path $PWD "artifacts/DreamFlow-$version-win-x64"
-    $stage = "$target-$([guid]::NewGuid().ToString('N'))"
+    $stage = Join-Path $PWD "artifacts/$([guid]::NewGuid().ToString('N'))/DreamFlow-$version-win-x64"
     npm.cmd --prefix Web run build
     if ($LASTEXITCODE) { throw '前端构建失败' }
     dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -o $stage
