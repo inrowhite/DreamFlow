@@ -1,10 +1,5 @@
 using DreamFlow.Core;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
-using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.WinForms;
-using System.Net;
 
 namespace DreamFlow;
 
@@ -16,6 +11,34 @@ static class Program
         ApplicationConfiguration.Initialize();
         bool smoke = args.Contains("--smoke");
         var profile = smoke ? new Profile(Directory.CreateTempSubdirectory().FullName) : Profile.Current;
+        try { return Run(profile, smoke); }
+        catch (Exception e)
+        {
+            if (smoke) Console.Error.WriteLine(e.GetType().Name);
+            else MessageBox.Show("启动失败。请检查数据目录权限、剩余空间及数据库版本。", "DreamFlow");
+            return 1;
+        }
+    }
+
+    static FileStream Acquire(Profile profile) => File.Open(Path.Combine(profile.Root, ".instance"),
+        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+    static int Run(Profile profile, bool smoke)
+    {
+        Directory.CreateDirectory(profile.Root);
+        FileStream lease;
+        try { lease = Acquire(profile); }
+        catch (IOException)
+        {
+            if (!smoke) MessageBox.Show("此资料库已打开或无法锁定，请检查托盘和目录权限。", "DreamFlow");
+            return 2;
+        }
+        using var guard = lease;
+        if (smoke)
+        {
+            try { using var second = Acquire(profile); return 3; }
+            catch (IOException) { }
+        }
         Store.Initialize(profile);
         string previous = "";
         if (smoke)
@@ -26,12 +49,11 @@ static class Program
         using var server = new LocalServer(profile, smoke);
         if (smoke) server.Verify(previous).GetAwaiter().GetResult();
         var home = server.Home;
-        using var window = new Form { Text = "DreamFlow", Width = 1280, Height = 800 };
-        using var web = new WebView2 { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17,19,26) };
-        window.Controls.Add(web);
+        using var window = new Shell(smoke);
+        var web = window.Web;
         int result = 1;
         using var timeout = new System.Windows.Forms.Timer { Interval = 30000 };
-        timeout.Tick += (_, _) => window.Close();
+        timeout.Tick += (_, _) => window.Stop();
         if (smoke) timeout.Start();
         window.Shown += async (_, _) =>
         {
@@ -52,20 +74,31 @@ static class Program
                 core.NewWindowRequested += (_, e) => e.Handled = true;
                 core.NavigationCompleted += async (_, e) =>
                 {
+                    try
+                    {
                     for (int attempt = 0; e.IsSuccess && attempt < 80; attempt++)
                     {
                         if (await core.ExecuteScriptAsync("!!document.querySelector('[data-ready]')") == "true")
                         { result = 0; break; }
                         await Task.Delay(100);
                     }
-                    if (smoke) window.Close();
+                    window.Ready = result == 0;
+                    if (smoke && window.Ready) await window.Exercise();
+                    else if (smoke) window.Stop();
+                    }
+                    catch (Exception error)
+                    {
+                        result = 1;
+                        if (smoke) Console.Error.WriteLine(error.GetType().Name);
+                        if (!window.IsDisposed) window.Stop();
+                    }
                 };
                 core.Navigate(home.AbsoluteUri);
             }
             catch
             {
                 if (!smoke) MessageBox.Show("请检查 WebView2 运行环境和数据目录写入权限。");
-                window.Close();
+                window.Stop();
             }
         };
         Application.Run(window);
