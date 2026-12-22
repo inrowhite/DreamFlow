@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { worlds } from './context'
 import { computed, ref } from 'vue'
-import { defineStore } from 'pinia'
+import { workspace } from './workspace'
 import { NConfigProvider, darkTheme, NButton } from 'naive-ui'
-import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, ChevronDown, Coins, CircleCheck, Activity } from 'lucide-vue-next'
-import { api, directory, connect, connected, problem } from './service'
+import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, Coins, CircleCheck, Activity } from 'lucide-vue-next'
+import { api, directory, connected, problem } from './service'
 import './style.css'
 
 const pages = [
@@ -16,43 +16,86 @@ const pages = [
   ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
 ]
 const icons = [Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings]
-const ui = defineStore('workspace', { state: () => ({ active: 0, world: '', branch: '' }) })()
+const { ui, view, current, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
+const focus = ref(false)
+const search = ref('')
+const guide = ['构建世界','创建角色','开始创作小说','创建群聊','记忆','配置 AI 模型']
+function launch(i:number) {
+  ui.welcome = false
+  open(i)
+  if (i !== 5) ui.panel = true
+  else popup.value = '模型配置暂未开放'
+}
+function find() {
+  const input = editor.value
+  if (!input || !search.value) return
+  let start = input.value.indexOf(search.value,input.selectionEnd)
+  if (start<0) start = input.value.indexOf(search.value)
+  if (start>=0) { input.focus(); input.setSelectionRange(start,start+search.value.length) }
+}
+window.addEventListener('keydown', e => {
+  if (e.isComposing || !loaded.value) return
+  const k = e.key.toLowerCase()
+  if (k==='escape') {
+    if (popup.value) popup.value=''
+    else if (focus.value) focus.value=false
+    else ui.panel=false
+  } else if (k==='f11') focus.value=!focus.value
+  else if (e.ctrlKey && k==='s') void flush()
+  else if (e.ctrlKey && k==='w') close(ui.active)
+  else if (e.ctrlKey && (k==='f' || k==='n')) {
+    ui.panel=true
+    requestAnimationFrame(() => (k==='f' ? document.querySelector<HTMLInputElement>('[type=search]') : editor.value)?.focus())
+  } else return
+  e.preventDefault()
+})
 const page = computed(() => pages[ui.active])
-const current = computed(() => worlds.find(w => w.id === ui.world)!)
+
 const popup = ref('')
-const saveState = ref('暂无更改')
+
 const feedback = ref('')
 const busy = ref(false)
 async function backup() {
+  if (!await flush()) { feedback.value='请先重试保存草稿'; return }
   busy.value = true
   try { feedback.value = '已校验备份 ' + (await api('backup', {})).name }
   catch { feedback.value = '备份失败，请检查目录权限和剩余空间。' }
   finally { busy.value = false }
 }
-function open(id: number) { ui.active = id }
-void connect()
+
+
 </script>
 
 <template>
   <n-config-provider :theme="darkTheme" :theme-overrides="{ common: {primaryColor:'#b398ff', primaryColorHover:'#ccbaff'} }">
-    <div class="shell" :data-ready="connected || undefined">
+    <div v-if="!loaded" class="loading">{{ problem || '正在恢复工作区…' }}</div>
+    <div v-else class="shell" :class="{focus}" :data-ready="connected || undefined">
       <header>
         <strong><Feather/>DreamFlow</strong>
-        <select aria-label="浏览世界" v-model="ui.world" @change="ui.branch=current.branches[0].id">
+        <select aria-label="浏览世界" v-model="view.world" @change="view.branch=current.branches[0].id">
           <option v-for="world in worlds" :value="world.id" :key="world.id">{{ world.name }}</option>
         </select>
-        <select aria-label="浏览分支" v-model="ui.branch" :disabled="!ui.world">
+        <select aria-label="浏览分支" v-model="view.branch" :disabled="!view.world">
           <option v-for="b in current.branches" :value="b.id" :key="b.id">{{ b.name }}</option>
         </select>
         <button data-background @click="popup='后台状态'"><Activity/>后台未运行</button>
       </header>
+      <div class="tabs">
+        <div v-for="id in ui.tabs" :key="id" :class="{selected:id===ui.active}">
+          <button @click="open(id)"><component :is="icons[id]"/>{{ pages[id][1] }}</button>
+          <button v-if="ui.tabs.length>1 || id!==0" :aria-label="'关闭'+pages[id][1]" @click="close(id)"><X/></button>
+        </div>
+      </div>
       <nav>
         <button v-for="(item,i) in pages" :key="i" :aria-current="ui.active===i" @click="open(i)">
           <component :is="icons[i]"/>{{ item[0] }}
         </button>
       </nav>
-      <main>
-        <div class="heading"><h1>{{ page[1] }}</h1></div>
+      <div class="body">
+      <main ref="main" @scroll="view.scroll=main!.scrollTop">
+        <div class="heading"><h1>{{ page[1] }}</h1>
+          <button :aria-expanded="ui.panel" @click="ui.panel=!ui.panel"><PanelRight/>{{ ui.panel?'收起草稿':'随手记' }}</button>
+        </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
         <section v-if="ui.active===5" class="settings">
           <h2><Archive/>{{ page[2] }}</h2>
@@ -63,12 +106,38 @@ void connect()
         </section>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
-          <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
+          <template v-if="ui.active===0 && ui.welcome">
+            <h2>从一个想法开始</h2>
+            <p>选择方向，用随手记留下灵感。当前版本仅支持本地草稿和备份。</p>
+            <div class="guide">
+              <button v-for="id in [1,2,3,0,5]" :key="id" @click="launch(id)"><component :is="icons[id]"/>{{ guide[id] }}</button>
+            </div>
+            <button class="skip" @click="ui.welcome=false">跳过引导</button>
+          </template>
+          <template v-else>
+            <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
+            <button v-if="ui.active===0" @click="ui.welcome=true">查看引导</button>
+          </template>
         </section>
       </main>
+      <aside v-if="ui.panel" :style="{width:ui.width+'px'}">
+        <div class="grip" role="separator" aria-label="草稿面板宽度" aria-orientation="vertical"
+          :aria-valuenow="ui.width" tabindex="0" @pointerdown="resize"
+          @keydown.left.prevent="ui.width=Math.min(540,ui.width+20)"
+          @keydown.right.prevent="ui.width=Math.max(320,ui.width-20)"></div>
+        <div class="heading"><h2>随手记</h2><button aria-label="关闭草稿" @click="ui.panel=false"><X/></button></div>
+        <p>{{ page[0] }} · {{ current.name }} · {{ current.branches.find(b=>b.id===view.branch)?.name }}</p>
+        <input type="search" v-model="search" placeholder="查找草稿内容，回车定位" @keydown.enter="find">
+        <textarea :key="ui.active+view.world+view.branch" v-model="draft.text" maxlength="8000" ref="editor" placeholder="写下灵感…"
+          @scroll="draft.scroll=editor!.scrollTop" @select="draft.caret=editor!.selectionStart"
+          @keyup="draft.caret=editor!.selectionStart" @click="draft.caret=editor!.selectionStart"
+          @input="draft.caret=editor!.selectionStart"></textarea>
+        <p>仅保存在本机 · {{ draft.text.length }}/8000 · Ctrl+S 保存</p>
+      </aside>
+      </div>
       <footer>
         <button @click="popup='今日费用'"><Coins/>今日无调用</button>
-        <button @click="popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
+        <button @click="saveState.includes('失败') ? flush() : popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
         <span>{{ connected ? '本机服务已连接' : '连接已断开' }}</span>
       </footer>
       <div class="shade" v-if="popup" @click.self="popup=''">
@@ -80,6 +149,7 @@ void connect()
             <p>故事时间未启用 · 主动消息 0 条 · 后台请求 0 次</p>
           </template>
           <p v-if="popup==='保存详情'">{{ saveState }}。数据仅保存在本机，可在设置中手动备份。</p>
+          <p v-else-if="popup==='模型配置暂未开放'">模型配置将在下一试用节点开放，你仍可使用本地随手记。</p>
           <p v-else>尚未接入模型，今天没有产生费用。</p>
         </section>
       </div>

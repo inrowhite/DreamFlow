@@ -41,6 +41,13 @@ sealed class LocalServer : IDisposable
         app.UseStaticFiles();
         app.MapHub<Changes>("/changes", o => o.Transports = HttpTransportType.LongPolling);
         app.MapGet("/api/status", () => new { version = "0.1.0-alpha.1", directory = profile.Root });
+        app.MapGet("/api/workspace", () => Workspace.Read(profile));
+        app.MapPost("/api/workspace", async (Workspace update, IHubContext<Changes> hub) =>
+        {
+            if (!update.Save(profile)) return Results.Conflict(new { error = "工作区已改变，请保留草稿并重新打开。" });
+            await hub.Clients.All.SendAsync("saved", update.Revision + 1);
+            return Results.Ok(new { revision = update.Revision + 1 });
+        });
         app.MapPost("/api/backup", () => new { name = Path.GetFileName(Backup.Create(profile)) });
         if (verify)
             app.MapGet("/api/fault", (HttpContext ctx) => Task.FromException(new Exception(ctx.Request.QueryString.Value)));

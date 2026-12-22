@@ -1,6 +1,8 @@
 using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 using System.Diagnostics;
+using DreamFlow.Core;
+using System.Text.Json;
 
 namespace DreamFlow;
 
@@ -13,13 +15,29 @@ sealed class Shell : Form
     bool exiting, changing, maximized;
     readonly bool smoke;
 
-    public Shell(bool smoke)
+    readonly Profile profile;
+    record Placement(int X, int Y, int Width, int Height, bool Maximized);
+
+    public Shell(bool smoke, Profile profile)
     {
         this.smoke = smoke;
+        this.profile = profile;
         Text = "DreamFlow";
         Size = new(1280, 800);
         MinimumSize = new(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
+        using var db = new Store(profile.Database);
+        if (db.Settings.Find("window")?.Value is string json &&
+            JsonSerializer.Deserialize<Placement>(json) is { } p)
+        {
+            var bounds = new Rectangle(p.X, p.Y, p.Width, p.Height);
+            if (Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds.Location)))
+            {
+                StartPosition = FormStartPosition.Manual;
+                Bounds = bounds;
+            }
+            if (p.Maximized) WindowState = FormWindowState.Maximized;
+        }
         Controls.Add(Web);
         menu.Items.Add("打开 DreamFlow", null, (_, _) => RestoreWindow());
         menu.Items.Add("后台模拟未开放").Enabled = false;
@@ -56,6 +74,27 @@ sealed class Shell : Form
         changing = true;
         try
         {
+            if (Ready)
+            {
+                await Web.ExecuteScriptAsync("window.saveWorkspace()");
+                bool saved = false;
+                for (int i = 0; i < 100; i++)
+                {
+                    string status = await Web.ExecuteScriptAsync("window.saveResult");
+                    if (status == "\"ok\"") { saved = true; break; }
+                    if (status == "\"error\"") break;
+                    await Task.Delay(50);
+                }
+                if (!saved) throw new IOException();
+            }
+            var rect = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            lock (Backup.Gate)
+            {
+                using var db = new Store(profile.Database);
+                Workspace.Write(db, "window", JsonSerializer.Serialize(new Placement(
+                    rect.X, rect.Y, rect.Width, rect.Height, maximized)));
+                db.SaveChanges();
+            }
             if (quit) { Stop(); return; }
             Web.Visible = false;
             Hide();
@@ -63,7 +102,15 @@ sealed class Shell : Form
             if (!smoke) tray.ShowBalloonTip(2000, Text, "仍在托盘运行。右键托盘图标可完全退出。", ToolTipIcon.Info);
             if (Ready) await Web.CoreWebView2.TrySuspendAsync();
         }
-        catch (InvalidOperationException) { if (smoke) Console.WriteLine("suspend unavailable"); }
+        catch (Exception)
+        {
+            if (smoke) throw;
+            Web.Visible = true;
+            Show();
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (MessageBox.Show(this, "保存或挂起失败，输入可能尚未保存。仍要完全退出吗？", Text,
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes) Stop();
+        }
         finally { changing = false; }
     }
 
@@ -75,6 +122,32 @@ sealed class Shell : Form
         Web.Visible = true;
         Show();
         Activate();
+        if (Ready) _ = Web.ExecuteScriptAsync("window.reloadWorkspace?.()");
+    }
+
+    async Task Expect(string expression, string name)
+    {
+        for (int i = 0; i < 60; i++)
+        {
+            if (await Web.ExecuteScriptAsync(expression) == "true") { Console.WriteLine("PASS " + name); return; }
+            await Task.Delay(50);
+        }
+        Console.Error.WriteLine("FAIL " + name);
+        throw new InvalidOperationException();
+    }
+
+    public async Task VerifyRestart()
+    {
+        await Expect("""
+            document.querySelector('textarea')?.value.startsWith('测试灵感') &&
+            document.querySelector('textarea').scrollTop>0 &&
+            document.querySelector('aside').style.width==='368px' &&
+            document.querySelectorAll('select')[0].value==='demo-1' &&
+            document.querySelectorAll('select')[1].value==='life' &&
+            document.querySelectorAll('.tabs .selected')[0].innerText.includes('角色')
+            """, "workspace restart");
+        if (Width != 930) throw new InvalidOperationException();
+        await LeaveWindow(true);
     }
 
     public async Task Exercise()
@@ -106,6 +179,48 @@ sealed class Shell : Form
             if (i == 99) throw new InvalidOperationException();
             await Task.Delay(50);
         }
+        await Web.ExecuteScriptAsync("document.querySelector('nav button').click()");
+        await Web.ExecuteScriptAsync("document.querySelector('.guide button').click()");
+        await Expect("!!document.querySelector('textarea')", "guide");
+        await Web.ExecuteScriptAsync("""
+            const keypress = (key,ctrlKey=false) => window.dispatchEvent(new KeyboardEvent('keydown',{key,ctrlKey}));
+            keypress('Escape')
+            """);
+        await Expect("!document.querySelector('aside')", "collapse");
+        await Web.ExecuteScriptAsync("keypress('f',true)");
+        await Expect("document.activeElement.type==='search'", "find shortcut");
+        await Web.ExecuteScriptAsync("document.querySelector('.grip').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft'}))");
+        await Expect("document.querySelector('aside').style.width==='368px'", "resize");
+        await Web.ExecuteScriptAsync("keypress('F11')");
+        await Expect("!!document.querySelector('.focus')", "focus shortcut");
+        await Web.ExecuteScriptAsync("keypress('Escape');pick(0,'demo-1')");
+        await Web.ExecuteScriptAsync("pick(1,'life')");
+        await Web.ExecuteScriptAsync("""
+            const realFetch = window.fetch;
+            window.fetch=(path,options)=>path==='/api/workspace'&&options?.method==='POST'
+              ? Promise.reject(new Error()) : realFetch(path,options);
+            const area = document.querySelector('textarea');
+            area.value='测试灵感\\n'.repeat(80);
+            area.dispatchEvent(new Event('input'));
+            area.scrollTop=180;
+            window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true}))
+            """);
+        await Expect("document.body.innerText.includes('保存失败') && area.value.startsWith('测试灵感')", "retain input on failure");
+        await Web.ExecuteScriptAsync("window.fetch=realFetch;document.querySelectorAll('footer button')[1].click()");
+        await Expect("document.body.innerText.includes('草稿已保存')", "retry");
+        await Web.ExecuteScriptAsync("document.querySelector('.selected button+button').click()");
+        await Expect("!document.querySelector('textarea')?.value", "separate drafts");
+        await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[1].click()");
+        await Expect("document.querySelector('textarea')?.value.startsWith('测试灵感')", "reopen tab");
+        foreach (var size in new[] { new Size(1366, 768), new Size(1920, 1080), new Size(930, 650) })
+        {
+            Size = size;
+            await Task.Delay(150);
+            await Expect("document.body.scrollWidth<=innerWidth && document.querySelector('textarea').clientHeight>70", "layout " + Width);
+        }
+        await Task.Delay(300);
+        await Web.ExecuteScriptAsync("document.querySelector('textarea').scrollTop=200");
+        await Task.Delay(150);
         var env = Web.CoreWebView2.Environment;
         for (int i = 0; i < 5; i++)
         {

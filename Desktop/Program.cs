@@ -20,7 +20,9 @@ static class Program
                 return 4;
             }
             var profile = smoke ? new Profile(Directory.CreateTempSubdirectory("DreamFlow-smoke-").FullName) : Profile.Current;
-            return Run(profile, smoke);
+            var code = Run(profile, smoke);
+            if (code != 0 || !smoke) return code;
+            return Run(profile, true, true);
         }
         catch (Exception e)
         {
@@ -33,7 +35,7 @@ static class Program
     static FileStream Acquire(Profile profile) => File.Open(Path.Combine(profile.Root, ".instance"),
         FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    static int Run(Profile profile, bool smoke)
+    static int Run(Profile profile, bool smoke, bool restart = false)
     {
         Directory.CreateDirectory(profile.Root);
         FileStream lease;
@@ -59,11 +61,11 @@ static class Program
         using var server = new LocalServer(profile, smoke);
         if (smoke) server.Verify(previous).GetAwaiter().GetResult();
         var home = server.Home;
-        using var window = new Shell(smoke);
+        using var window = new Shell(smoke, profile);
         var web = window.Web;
         int result = 1;
         using var timeout = new System.Windows.Forms.Timer { Interval = 30000 };
-        timeout.Tick += (_, _) => window.Stop();
+        timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
         window.Shown += async (_, _) =>
         {
@@ -72,6 +74,8 @@ static class Program
                 var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile.Root, "Browser"));
                 await web.EnsureCoreWebView2Async(env);
                 var core = web.CoreWebView2;
+                core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+                core.Settings.AreDefaultContextMenusEnabled = false;
                 core.Settings.AreDevToolsEnabled = false;
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
                 core.WebResourceRequested += (_, e) =>
@@ -93,13 +97,14 @@ static class Program
                         await Task.Delay(100);
                     }
                     window.Ready = result == 0;
-                    if (smoke && window.Ready) await window.Exercise();
+                    if (smoke && window.Ready && restart) await window.VerifyRestart();
+                    else if (smoke && window.Ready) await window.Exercise();
                     else if (smoke) window.Stop();
                     }
                     catch (Exception error)
                     {
                         result = 1;
-                        if (smoke) Console.Error.WriteLine(error.GetType().Name);
+                        if (smoke) Console.Error.WriteLine(error.GetType().Name + " " + new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber());
                         if (!window.IsDisposed) window.Stop();
                     }
                 };

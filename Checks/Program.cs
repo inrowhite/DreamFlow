@@ -65,6 +65,8 @@ try
     }
     Store.Initialize(profile);
     Recovery.Run(profile, Check);
+    var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };
+    Check(first.Save(profile) && !first.Save(profile), "stale workspace rejected");
     using var reopened = new Store(profile.Database);
     Check(reopened.Messages.Count() == 7, "reopen");
 }
