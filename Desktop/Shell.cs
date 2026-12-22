@@ -79,6 +79,14 @@ sealed class Shell : Form
 
     public async Task Exercise()
     {
+        await Web.ExecuteScriptAsync("""
+            const pick = (i,v) => {const s=document.querySelectorAll('select')[i];s.value=v;s.dispatchEvent(new Event('change'))};
+            pick(0,'demo-1')
+            """);
+        await Web.ExecuteScriptAsync("pick(1,'life');document.querySelector('[data-background]').click()");
+        if (await Web.ExecuteScriptAsync("document.querySelectorAll('select')[1].value==='life' && document.body.innerText.includes('未选择后台生活分支')") != "true")
+            throw new InvalidOperationException();
+        await Web.ExecuteScriptAsync("document.querySelector('[role=dialog] button').click();pick(0,'')");
         for (int i = 0; i < 6; i++)
         {
             await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].click()");
