@@ -34,12 +34,13 @@ public sealed class Store(string file) : DbContext
             (before == null || m.Sequence < before))
             .OrderByDescending(m => m.Sequence).Take(Math.Clamp(size, 1, 100)).ToList();
 
-    public static void Initialize(Profile profile)
+    public static void Initialize(Profile profile, Action<string>? stage = null)
     {
         foreach (var dir in new[] { "Database", "Resources", "Logs", "Temp", "Backups" })
             Directory.CreateDirectory(Path.Combine(profile.Root, dir));
         using var db = new Store(profile.Database);
-        db.Database.Migrate();
+        if (File.Exists(profile.Database)) Backup.Upgrade(profile, stage);
+        else db.Database.Migrate();
         db.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL");
     }
 }
@@ -59,4 +60,13 @@ public sealed class Initial : Migration
 
     protected override void Down(MigrationBuilder migration) =>
         migration.Sql("DROP TABLE Sources; DROP TABLE Messages; DROP TABLE Settings;");
+}
+
+[DbContext(typeof(Store)), Migration("20261222000002_WorkspaceRevision")]
+public sealed class WorkspaceRevision : Migration
+{
+    protected override void Up(MigrationBuilder migration) =>
+        migration.Sql("INSERT INTO Settings(Id, Value) VALUES ('revision', '0')");
+    protected override void Down(MigrationBuilder migration) =>
+        migration.Sql("DELETE FROM Settings WHERE Id='revision'");
 }

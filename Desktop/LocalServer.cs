@@ -41,6 +41,7 @@ sealed class LocalServer : IDisposable
         app.UseStaticFiles();
         app.MapHub<Changes>("/changes", o => o.Transports = HttpTransportType.LongPolling);
         app.MapGet("/api/status", () => new { version = "0.1.0-alpha.1", directory = profile.Root });
+        app.MapPost("/api/backup", () => new { name = Path.GetFileName(Backup.Create(profile)) });
         if (verify)
             app.MapGet("/api/fault", (HttpContext ctx) => Task.FromException(new Exception(ctx.Request.QueryString.Value)));
         app.StartAsync().GetAwaiter().GetResult();

@@ -1,0 +1,66 @@
+using DreamFlow.Core;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Data.Sqlite;
+
+static class Recovery
+{
+    public static void Run(Profile profile, Action<bool, string> check)
+    {
+        Parallel.For(0, 6, i =>
+        {
+            using var db = new Store(profile.Database);
+            db.Settings.Add(new($"parallel{i}", "ok"));
+            db.SaveChanges();
+        });
+        using (var db = new Store(profile.Database))
+        {
+            check(db.Settings.Count(s => s.Id.StartsWith("parallel")) == 6, "concurrent writes");
+            using var tx = db.Database.BeginTransaction();
+            using var blocked = new Store(profile.Database);
+            try
+            {
+                blocked.Database.ExecuteSqlRaw("UPDATE Settings SET Value='blocked'");
+                throw new Exception("lock");
+            }
+            catch (SqliteException error) when (error.SqliteErrorCode == 5) { check(true, "busy timeout"); }
+            tx.Rollback();
+            db.GetService<IMigrator>().Migrate("20261222000001_Initial");
+        }
+
+        File.WriteAllText(Path.Combine(profile.Root, "Resources", "cover.txt"), "示例资源");
+        foreach (string point in new[] { "copy", "verify", "migration", "switch" })
+        {
+            try
+            {
+                Store.Initialize(profile, phase => { if (point == phase) throw new OperationCanceledException(); });
+                throw new Exception(point);
+            }
+            catch (OperationCanceledException)
+            {
+                using var original = new Store(profile.Database);
+                check(original.Database.GetAppliedMigrations().Count() == 1 && original.Messages.Count() == 7, point);
+            }
+        }
+        Store.Initialize(profile);
+        var saves = Directory.GetDirectories(Path.Combine(profile.Root, "Backups"))
+            .Where(p => !p.EndsWith(".partial")).ToList();
+        check(saves.Count == 3, "complete backups");
+        foreach (var save in saves) Backup.Verify(save);
+        var restored = new Profile(Path.Combine(profile.Root, "restored"));
+        Directory.CreateDirectory(Path.GetDirectoryName(restored.Database)!);
+        File.Copy(new Profile(saves[0]).Database, restored.Database);
+        Directory.CreateDirectory(Path.Combine(restored.Root, "Resources"));
+        string file = Path.Combine(restored.Root, "Resources", "cover.txt");
+        File.Copy(Path.Combine(saves[0], "Resources", "cover.txt"), file);
+        Store.Initialize(restored);
+        using var recovered = new Store(restored.Database);
+        check(recovered.Messages.Count() == 7 && File.ReadAllText(file) == "示例资源" &&
+            recovered.Database.GetAppliedMigrations().Count() == 2, "upgrade restored copy");
+        var manual = Backup.Create(profile);
+        File.AppendAllText(Path.Combine(manual, "Resources", "cover.txt"), "changed");
+        try { Backup.Verify(manual); throw new Exception("hash"); }
+        catch (InvalidDataException) { check(true, "reject damaged backup"); }
+    }
+}

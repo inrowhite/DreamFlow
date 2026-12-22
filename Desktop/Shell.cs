@@ -79,6 +79,13 @@ sealed class Shell : Form
 
     public async Task Exercise()
     {
+        await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");
+        for (int i = 0; i < 100; i++)
+        {
+            if (await Web.ExecuteScriptAsync("document.body.innerText.includes('已校验备份')") == "true") break;
+            if (i == 99) throw new InvalidOperationException();
+            await Task.Delay(50);
+        }
         var env = Web.CoreWebView2.Environment;
         for (int i = 0; i < 5; i++)
         {

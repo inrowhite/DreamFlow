@@ -13,13 +13,13 @@ if (args.Length == 1)
     var existing = new Profile(args[0]);
     Store.Initialize(existing);
     using var store = new Store(existing.Database);
-    if (!store.Settings.Any())
+    if (!store.Settings.Any(x => x.Id == "marker"))
     {
         store.Settings.Add(new("marker", "九州仙途"));
         store.SaveChanges();
         Console.WriteLine("seeded");
     }
-    else Check(store.Settings.Single().Value == "九州仙途", "replacement");
+    else Check(store.Settings.Single(x => x.Id == "marker").Value == "九州仙途", "replacement");
     return;
 }
 
@@ -64,6 +64,7 @@ try
         }
     }
     Store.Initialize(profile);
+    Recovery.Run(profile, Check);
     using var reopened = new Store(profile.Database);
     Check(reopened.Messages.Count() == 7, "reopen");
 }
