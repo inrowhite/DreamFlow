@@ -16,7 +16,7 @@ const pages = [
   ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
 ]
 const icons = [Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings]
-const { ui, view, current, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
+const { copies, discard, recordInput, ui, view, current, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
 const focus = ref(false)
 const search = ref('')
 const guide = ['构建世界','创建角色','开始创作小说','创建群聊','记忆','配置 AI 模型']
@@ -97,6 +97,14 @@ async function backup() {
           <button :aria-expanded="ui.panel" @click="ui.panel=!ui.panel"><PanelRight/>{{ ui.panel?'收起草稿':'随手记' }}</button>
         </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
+        <details v-for="copy in copies" :key="copy.id" data-recovery>
+          <summary>发现未确认的本机草稿 · {{ new Date(copy.time).toLocaleString() }} · 展开核对</summary>
+          <p>已保存内容未被覆盖。请复制需要的文字到随手记，确认保存后再移除副本。</p>
+          <label v-for="(text,id) in copy.texts" :key="id">{{ pages[Number(String(id).split('/')[0])]?.[0] }} · {{ id }}
+            <textarea readonly :value="text" @focus="($event.target as HTMLTextAreaElement).select()"></textarea>
+          </label>
+          <button @click="discard(copy.id)">已核对，移除此副本</button>
+        </details>
         <section v-if="ui.active===5" class="settings">
           <h2><Archive/>{{ page[2] }}</h2>
           <p>{{ page[3] }}</p>
@@ -131,7 +139,7 @@ async function backup() {
         <textarea :key="ui.active+view.world+view.branch" v-model="draft.text" maxlength="8000" ref="editor" placeholder="写下灵感…"
           @scroll="draft.scroll=editor!.scrollTop" @select="draft.caret=editor!.selectionStart"
           @keyup="draft.caret=editor!.selectionStart" @click="draft.caret=editor!.selectionStart"
-          @input="draft.caret=editor!.selectionStart"></textarea>
+          @input="recordInput(editor!.value);draft.caret=editor!.selectionStart"></textarea>
         <p>仅保存在本机 · {{ draft.text.length }}/8000 · Ctrl+S 保存</p>
       </aside>
       </div>

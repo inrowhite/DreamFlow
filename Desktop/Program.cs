@@ -76,6 +76,10 @@ static class Program
                 var core = web.CoreWebView2;
                 core.Settings.AreBrowserAcceleratorKeysEnabled = false;
                 core.Settings.AreDefaultContextMenusEnabled = false;
+                core.WebMessageReceived += (_, e) =>
+                {
+                    if (e.Source == home.AbsoluteUri) window.Receive(e.WebMessageAsJson);
+                };
                 core.Settings.AreDevToolsEnabled = false;
                 core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
                 core.WebResourceRequested += (_, e) =>

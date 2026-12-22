@@ -23,6 +23,19 @@ export function workspace() {
   const main = ref<HTMLElement>()
   let revision = 0, dirty = false, pending: Promise<boolean> | undefined
   let timer = 0
+  const bridge = (window as any).chrome?.webview
+  const edits: Record<string,string> = {}
+  function recordInput(value:string) {
+    edits[key.value] = value
+    bridge?.postMessage(edits)
+  }
+  const copies = ref<{id:string;time:string;texts:Record<string,string>}[]>([])
+  async function discard(id:string) {
+    try {
+      await api('recovery/'+id+'/discard', {})
+      copies.value = copies.value.filter(c=>c.id!==id)
+    } catch { problem.value='未能移除恢复副本，请重试。' }
+  }
 
   let attempt: { revision:number; operationId:string; state:unknown } | undefined
   async function write() {
@@ -45,6 +58,10 @@ export function workspace() {
       }
       revision = attempt.revision + 1
       attempt = undefined
+      if (!dirty && Object.keys(edits).length) {
+        for (const id of Object.keys(edits)) delete edits[id]
+        bridge?.postMessage(null)
+      }
       saveState.value = '草稿已保存'
     }
     return true
@@ -90,6 +107,10 @@ export function workspace() {
   async function start() {
     await connect()
     if (connected.value) {
+      copies.value = await api('recovery').catch(() => {
+        problem.value = '无法读取本机恢复副本，请检查目录权限。'
+        return []
+      })
       try { await restore() }
       catch { problem.value = '无法恢复工作区或来源已失效。原草稿已保留，请检查资料版本。' }
     }
@@ -119,5 +140,5 @@ export function workspace() {
   host.reloadWorkspace = () => { if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
   changes.onreconnected(() => host.reloadWorkspace?.())
   void start()
-  return { ui, view, current, draft, flush, open, close, resize, editor, main, loaded, saveState }
+  return { copies, discard, recordInput, ui, view, current, draft, flush, open, close, resize, editor, main, loaded, saveState }
 }

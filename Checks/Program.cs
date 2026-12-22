@@ -73,6 +73,15 @@ try
     Check(!(op with { OperationId = Guid.NewGuid() }).Save(profile) &&
         !(op with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 2 }) }).Save(profile),
         "conflict and changed replay rejected");
+    var journal = new DraftJournal(profile);
+    journal.Queue("""{"0//":"一"}""");
+    journal.Queue("""{"0//":"最后一字"}""");
+    Check(journal.Flush(TimeSpan.FromSeconds(2)) && DraftJournal.Read(profile).Single().Texts["0//"] == "最后一字",
+        "last edit on bounded shutdown");
+    var other = new DraftJournal(profile);
+    other.Queue("""{"1//":"另一页"}""");
+    other.Queue("null");
+    Check(other.Flush(TimeSpan.FromSeconds(2)) && DraftJournal.Read(profile).Count == 1, "ack only clears own copy");
     using var reopened = new Store(profile.Database);
     Check(reopened.Messages.Count() == 7, "reopen");
 }

@@ -16,12 +16,18 @@ sealed class Shell : Form
     readonly bool smoke;
 
     readonly Profile profile;
+    DraftJournal journal;
+    public void Receive(string json)
+    {
+        if (json == "null" || json.StartsWith('{')) journal.Queue(json);
+    }
     record Placement(int X, int Y, int Width, int Height, bool Maximized);
 
     public Shell(bool smoke, Profile profile)
     {
         this.smoke = smoke;
         this.profile = profile;
+        journal = new(profile);
         Text = "DreamFlow";
         Size = new(1280, 800);
         MinimumSize = new(720, 480);
@@ -51,7 +57,14 @@ sealed class Shell : Form
         tray.DoubleClick += (_, _) => RestoreWindow();
         FormClosing += (_, e) =>
         {
-            if (exiting || e.CloseReason != CloseReason.UserClosing) return;
+            if (exiting) return;
+            if (e.CloseReason != CloseReason.UserClosing)
+            {
+                // 系统结束会话时不能同步等待 WebView UI 回调，只等待独立的本机写入。
+                if (!journal.Flush(TimeSpan.FromMilliseconds(1200)) && !smoke)
+                    tray.ShowBalloonTip(1000, Text, "最新输入可能未保存。", ToolTipIcon.Warning);
+                return;
+            }
             e.Cancel = true;
             BeginInvoke(async () => await LeaveWindow(false));
         };
@@ -76,11 +89,13 @@ sealed class Shell : Form
         {
             if (Ready)
             {
-                await Web.ExecuteScriptAsync("window.saveWorkspace()");
+                Web.CoreWebView2.Resume();
+                await Web.ExecuteScriptAsync("window.saveWorkspace()").WaitAsync(TimeSpan.FromSeconds(2));
                 bool saved = false;
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 for (int i = 0; i < 100; i++)
                 {
-                    string status = await Web.ExecuteScriptAsync("window.saveResult");
+                    string status = await Web.ExecuteScriptAsync("window.saveResult").WaitAsync(limit.Token);
                     if (status == "\"ok\"") { saved = true; break; }
                     if (status == "\"error\"") break;
                     await Task.Delay(50);
@@ -95,6 +110,7 @@ sealed class Shell : Form
                     rect.X, rect.Y, rect.Width, rect.Height, maximized)));
                 db.SaveChanges();
             }
+            journal.Flush(TimeSpan.FromSeconds(1));
             if (quit) { Stop(); return; }
             Web.Visible = false;
             Hide();
@@ -139,13 +155,14 @@ sealed class Shell : Form
     public async Task VerifyRestart()
     {
         await Expect("""
-            document.querySelector('textarea')?.value.startsWith('测试灵感') &&
-            document.querySelector('textarea').scrollTop>0 &&
+            document.querySelector('aside textarea')?.value.startsWith('测试灵感') &&
+            document.querySelector('aside textarea').scrollTop>0 &&
             document.querySelector('aside').style.width==='368px' &&
             document.querySelectorAll('select')[0].value==='demo-1' &&
             document.querySelectorAll('select')[1].value==='life' &&
             document.querySelectorAll('.tabs .selected')[0].innerText.includes('角色')
             """, "workspace restart");
+        await Expect("document.querySelector('[data-recovery] textarea')?.value.endsWith('未确认') && !document.querySelector('aside textarea').value.endsWith('未确认')", "shutdown copy isolated");
         if (Width != 930) throw new InvalidOperationException();
         await LeaveWindow(true);
     }
@@ -265,7 +282,16 @@ sealed class Shell : Form
             }
             Console.WriteLine($"cycle={i + 1} workingMiB={bytes >> 20} cpuMs={cpu}");
         }
-        await LeaveWindow(true);
+        await Web.ExecuteScriptAsync("""
+            window.fetch=()=>Promise.reject(new Error());
+            const last=document.querySelector('aside textarea');
+            last.value+='未确认';last.dispatchEvent(new Event('input'))
+            """);
+        await Expect("document.body.innerText.includes('保存失败')", "pending shutdown input");
+        OnFormClosing(new FormClosingEventArgs(CloseReason.WindowsShutDown, false));
+        if (!DraftJournal.Read(profile).Any(c => c.Texts.Values.Any(t => t.EndsWith("未确认"))))
+            throw new InvalidOperationException();
+        Stop();
     }
 
     protected override void Dispose(bool disposing)
