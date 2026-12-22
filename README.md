@@ -2,7 +2,7 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**当前状态** v0.1.0-alpha.1 已完成办公端验证。可试用窗口与托盘、六页工作区、多标签随手记、手动备份与升级保护。世界和分支为布局示例，角色、聊天、小说正文和模型调用尚未开放。
+**当前状态** v0.1.0-alpha.1.1 修补版涵盖保存重试、关机恢复、工作区校验、渲染重建、备份清理和弹层键盘操作。可试用窗口与托盘、六页工作区、多标签随手记、手动备份与升级保护。世界和分支为布局示例，角色、聊天、小说正文和模型调用尚未开放。
 
 ## 阅读顺序
 
@@ -33,6 +33,7 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 ```powershell
 npm.cmd --prefix Web ci
+node --test Web/tests/layout.test.mjs
 npm.cmd --prefix Web run build
 dotnet restore --locked-mode
 dotnet build --no-restore

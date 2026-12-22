@@ -44,7 +44,7 @@ sealed class LocalServer : IDisposable
         app.MapGet("/api/status", async () =>
         {
             if (Interlocked.Exchange(ref slowStart, 0) == 1) await Task.Delay(8200);
-            return new { version = "0.1.0-alpha.1", directory = profile.Root };
+            return new { version = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(LocalServer).Assembly.Location).ProductVersion?.Split('+')[0], directory = profile.Root };
         });
         app.MapGet("/api/recovery", () => DraftJournal.Read(profile));
         app.MapPost("/api/recovery/{id:guid}/discard", (Guid id) =>
