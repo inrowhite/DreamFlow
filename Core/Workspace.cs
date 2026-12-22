@@ -3,7 +3,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DreamFlow.Core;
 
-public record Workspace(long Revision, JsonElement? State, Guid OperationId = default)
+public record Workspace(long Revision, JsonElement? State, Guid OperationId = default,
+    bool PreserveOriginal = false, bool Invalid = false)
 {
     static long RevisionOf(Store store) => long.Parse(store.Settings.Single(s => s.Id == "revision").Value);
 
@@ -13,8 +14,15 @@ public record Workspace(long Revision, JsonElement? State, Guid OperationId = de
         {
             using var store = new Store(profile.Database);
             string? json = store.Settings.Find("workspace")?.Value;
-            return new(RevisionOf(store), json is null ? null : JsonSerializer.Deserialize<JsonElement>(json),
-                Guid.TryParse(store.Settings.Find("lastOperation")?.Value, out var id) ? id : Guid.Empty);
+            var revision = RevisionOf(store);
+            var last = Guid.TryParse(store.Settings.Find("lastOperation")?.Value, out var id) ? id : Guid.Empty;
+            if (json is null) return new(revision, null, last);
+            try
+            {
+                var state = JsonSerializer.Deserialize<JsonElement>(json);
+                return new(revision, state, last, Invalid: state.ValueKind != JsonValueKind.Object);
+            }
+            catch (JsonException) { return new(revision, null, last, Invalid: true); }
         }
     }
 
@@ -29,6 +37,8 @@ public record Workspace(long Revision, JsonElement? State, Guid OperationId = de
             if (OperationId != Guid.Empty && store.Settings.Find("lastOperation")?.Value == OperationId.ToString())
                 return current == Revision + 1 && store.Settings.Find("workspace")?.Value == State.Value.GetRawText();
             if (current != Revision) return false;
+            if (PreserveOriginal && store.Settings.Find("workspace")?.Value is string original)
+                Write(store, $"workspace.original.{Revision}", original);
             Write(store, "lastOperation", OperationId.ToString());
             Write(store, "workspace", State.Value.GetRawText());
             Write(store, "revision", (Revision + 1).ToString());

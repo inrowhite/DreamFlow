@@ -52,6 +52,13 @@ static class Program
             catch (IOException) { }
         }
         Store.Initialize(profile);
+        if (smoke && !restart)
+        {
+            using var seed = new Store(profile.Database);
+            Workspace.Write(seed, "window", "{bad");
+            Workspace.Write(seed, "workspace", """{"active":99,"tabs":[0,0],"drafts":{"0//":{"text":"原始草稿"}}}""");
+            seed.SaveChanges();
+        }
         string previous = "";
         if (smoke)
         {

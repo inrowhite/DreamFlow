@@ -3,13 +3,8 @@ import { defineStore } from 'pinia'
 import { api, changes, connect, connected, problem } from './service'
 import { worlds } from './context'
 
-type Draft = { text: string; scroll: number; caret: number }
-type Tab = { world: string; branch: string; scroll: number }
-function blank(): Tab { return { world: '', branch: '', scroll: 0 } }
-const useWorkspace = defineStore('workspace', { state: () => ({
-  active: 0, tabs: [0], views: Array.from({length:6},blank), drafts: {} as Record<string,Draft>,
-  panel: false, width: 348, welcome: true
-}) })
+import { initial, normalize } from './layout'
+const useWorkspace = defineStore('workspace', { state:initial })
 
 export function workspace() {
   const ui = useWorkspace()
@@ -37,12 +32,13 @@ export function workspace() {
     } catch { problem.value='未能移除恢复副本，请重试。' }
   }
 
-  let attempt: { revision:number; operationId:string; state:unknown } | undefined
+  let preserveOriginal=false
+  let attempt: { preserveOriginal:boolean; revision:number; operationId:string; state:unknown } | undefined
   async function write() {
     while (dirty || attempt) {
       if (!attempt) {
         dirty = false
-        attempt = { revision, operationId:crypto.randomUUID(), state:JSON.parse(JSON.stringify(ui.$state)) }
+        attempt = { preserveOriginal, revision, operationId:crypto.randomUUID(), state:JSON.parse(JSON.stringify(ui.$state)) }
       }
       saveState.value = '保存中'
       try {
@@ -57,6 +53,7 @@ export function workspace() {
         }
       }
       revision = attempt.revision + 1
+      preserveOriginal=false
       attempt = undefined
       if (!dirty && Object.keys(edits).length) {
         for (const id of Object.keys(edits)) delete edits[id]
@@ -93,11 +90,12 @@ export function workspace() {
     const saved = await api('workspace')
     if (dirty || attempt || pending || saved.revision < revision) return
     revision = saved.revision
-    if (saved.state) {
-      if (!saved.state.views.every((v: Tab) => worlds.some(w => w.id===v.world && w.branches.some(b => b.id===v.branch))))
-        throw new Error('来源不可用')
+    if (saved.state !== null || saved.invalid) {
+      const { state, repaired } = normalize(saved.state)
+      preserveOriginal = repaired || saved.invalid
+      if (preserveOriginal) problem.value='部分工作区数据无法读取，已恢复可用草稿。原始记录将保留在本机数据库。'
       loaded.value = false
-      ui.$patch(saved.state)
+      ui.$state = state
     }
     saveState.value = saved.state ? '草稿已保存' : '暂无更改'
     loaded.value = true

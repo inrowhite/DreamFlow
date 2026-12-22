@@ -23,6 +23,16 @@ sealed class Shell : Form
     }
     record Placement(int X, int Y, int Width, int Height, bool Maximized);
 
+    static Placement? ParsePlacement(string? json)
+    {
+        if (json is null) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<Placement>(json) is { Width: >= 720, Height: >= 480 } p ? p : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
     public Shell(bool smoke, Profile profile)
     {
         this.smoke = smoke;
@@ -33,14 +43,17 @@ sealed class Shell : Form
         MinimumSize = new(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
         using var db = new Store(profile.Database);
-        if (db.Settings.Find("window")?.Value is string json &&
-            JsonSerializer.Deserialize<Placement>(json) is { } p)
+        if (smoke && (ParsePlacement("{") != null || ParsePlacement("""{"Width":-1,"Height":900}""") != null))
+            throw new InvalidOperationException();
+        if (ParsePlacement(db.Settings.Find("window")?.Value) is { } p)
         {
-            var bounds = new Rectangle(p.X, p.Y, p.Width, p.Height);
-            if (Screen.AllScreens.Any(s => s.WorkingArea.Contains(bounds.Location)))
+            var area = Screen.AllScreens.Select(s => s.WorkingArea)
+                .FirstOrDefault(a => a.Contains(p.X, p.Y));
+            if (!area.IsEmpty)
             {
                 StartPosition = FormStartPosition.Manual;
-                Bounds = bounds;
+                int width = Math.Min(p.Width, area.Width), height = Math.Min(p.Height, area.Height);
+                Bounds = new Rectangle(Math.Min(p.X, area.Right-width), Math.Min(p.Y, area.Bottom-height), width, height);
             }
             if (p.Maximized) WindowState = FormWindowState.Maximized;
         }
@@ -169,6 +182,7 @@ sealed class Shell : Form
 
     public async Task Exercise()
     {
+        await Expect("document.body.innerText.includes('已恢复可用草稿')", "malformed layout fallback");
         await Web.ExecuteScriptAsync("""
             const pick = (i,v) => {const s=document.querySelectorAll('select')[i];s.value=v;s.dispatchEvent(new Event('change'))};
             pick(0,'demo-1')

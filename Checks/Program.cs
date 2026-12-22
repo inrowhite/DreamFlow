@@ -82,6 +82,16 @@ try
     other.Queue("""{"1//":"另一页"}""");
     other.Queue("null");
     Check(other.Flush(TimeSpan.FromSeconds(2)) && DraftJournal.Read(profile).Count == 1, "ack only clears own copy");
+    using (var broken = new Store(profile.Database))
+    {
+        Workspace.Write(broken, "workspace", "{broken");
+        broken.SaveChanges();
+    }
+    var invalid = Workspace.Read(profile);
+    Check(invalid.Invalid && (invalid with { OperationId = Guid.NewGuid(), State = op.State, PreserveOriginal = true }).Save(profile),
+        "invalid workspace fallback");
+    using (var verify = new Store(profile.Database))
+        Check(verify.Settings.Find($"workspace.original.{invalid.Revision}")?.Value == "{broken", "preserve original");
     using var reopened = new Store(profile.Database);
     Check(reopened.Messages.Count() == 7, "reopen");
 }
