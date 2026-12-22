@@ -65,65 +65,82 @@ static class Program
             using var old = new LocalServer(profile);
             previous = old.Key;
         }
-        using var server = new LocalServer(profile, smoke);
+        using var server = new LocalServer(profile, smoke, restart);
         if (smoke) server.Verify(previous).GetAwaiter().GetResult();
         var home = server.Home;
         using var window = new Shell(smoke, profile);
-        var web = window.Web;
         int result = 1;
-        using var timeout = new System.Windows.Forms.Timer { Interval = 30000 };
+        using var timeout = new System.Windows.Forms.Timer { Interval = 60000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
+
+        async Task Attach()
+        {
+            var web = window.Web;
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile.Root, "Browser"));
+            await web.EnsureCoreWebView2Async(env);
+            var core = web.CoreWebView2;
+            core.Settings.AreBrowserAcceleratorKeysEnabled = false;
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.AreDevToolsEnabled = false;
+            core.WebMessageReceived += (_, e) =>
+            {
+                if (web != window.Web || e.Source != home.AbsoluteUri) return;
+                if (e.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
+                else window.Receive(e.WebMessageAsJson);
+            };
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+            core.WebResourceRequested += (_, e) =>
+            {
+                if (new Uri(e.Request.Uri).GetLeftPart(UriPartial.Authority) == home.GetLeftPart(UriPartial.Authority))
+                    e.Request.Headers.SetHeader(LocalServer.Header, server.Key);
+                else e.Response = env.CreateWebResourceResponse(null, 403, "Blocked", "");
+            };
+            core.NavigationStarting += (_, e) => e.Cancel = new Uri(e.Uri) != home;
+            core.NewWindowRequested += (_, e) => e.Handled = true;
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (!e.IsSuccess) ready.TrySetException(new IOException());
+            };
+            core.ProcessFailed += (_, e) =>
+            {
+                if (web != window.Web || window.IsDisposed) return;
+                if (e.ProcessFailedKind is not (CoreWebView2ProcessFailedKind.RenderProcessExited
+                    or CoreWebView2ProcessFailedKind.BrowserProcessExited)) return;
+                if (!ready.TrySetException(new IOException()))
+                    window.BeginInvoke(async () => { if (web == window.Web) await window.RecoverBrowser(); });
+            };
+            core.Navigate(home.AbsoluteUri);
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            if (web == window.Web) window.Ready = true;
+        }
+
+        window.Attach = Attach;
         window.Shown += async (_, _) =>
         {
             try
             {
-                var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(profile.Root, "Browser"));
-                await web.EnsureCoreWebView2Async(env);
-                var core = web.CoreWebView2;
-                core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-                core.Settings.AreDefaultContextMenusEnabled = false;
-                core.WebMessageReceived += (_, e) =>
+                await Attach();
+                result = 0;
+                if (!smoke) return;
+                if (restart)
                 {
-                    if (e.Source == home.AbsoluteUri) window.Receive(e.WebMessageAsJson);
-                };
-                core.Settings.AreDevToolsEnabled = false;
-                core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
-                core.WebResourceRequested += (_, e) =>
-                {
-                    if (new Uri(e.Request.Uri).GetLeftPart(UriPartial.Authority) == home.GetLeftPart(UriPartial.Authority))
-                        e.Request.Headers.SetHeader(LocalServer.Header, server.Key);
-                    else e.Response = env.CreateWebResourceResponse(null, 403, "Blocked", "");
-                };
-                core.NavigationStarting += (_, e) => e.Cancel = new Uri(e.Uri) != home;
-                core.NewWindowRequested += (_, e) => e.Handled = true;
-                core.NavigationCompleted += async (_, e) =>
-                {
-                    try
-                    {
-                    for (int attempt = 0; e.IsSuccess && attempt < 80; attempt++)
-                    {
-                        if (await core.ExecuteScriptAsync("!!document.querySelector('[data-ready]')") == "true")
-                        { result = 0; break; }
-                        await Task.Delay(100);
-                    }
-                    window.Ready = result == 0;
-                    if (smoke && window.Ready && restart) await window.VerifyRestart();
-                    else if (smoke && window.Ready) await window.Exercise();
-                    else if (smoke) window.Stop();
-                    }
-                    catch (Exception error)
-                    {
-                        result = 1;
-                        if (smoke) Console.Error.WriteLine(error.GetType().Name + " " + new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber());
-                        if (!window.IsDisposed) window.Stop();
-                    }
-                };
-                core.Navigate(home.AbsoluteUri);
+                    if (!window.Ready) throw new InvalidOperationException();
+                    Console.WriteLine("PASS delayed startup");
+                    await window.RecoverBrowser();
+                    if (!window.Ready || !(await window.Web.ExecuteScriptAsync("location.origin")).Contains(home.Authority)) throw new InvalidOperationException();
+                    Console.WriteLine("PASS browser replacement on same host");
+                    await window.VerifyRestart();
+                }
+                else await window.Exercise();
             }
-            catch
+            catch (Exception error)
             {
-                if (!smoke) MessageBox.Show("请检查 WebView2 运行环境和数据目录写入权限。");
+                result = 1;
+                if (window.IsDisposed) return;
+                if (smoke) Console.Error.WriteLine(error.GetType().Name + " " + new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber());
+                else MessageBox.Show("界面加载失败。请检查资料版本、WebView2 运行环境和目录权限，再重新打开。", "DreamFlow");
                 window.Stop();
             }
         };

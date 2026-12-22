@@ -109,7 +109,10 @@ export function workspace() {
         problem.value = '无法读取本机恢复副本，请检查目录权限。'
         return []
       })
-      try { await restore() }
+      try {
+        await restore()
+        if (loaded.value) bridge?.postMessage('ready')
+      }
       catch { problem.value = '无法恢复工作区或来源已失效。原草稿已保留，请检查资料版本。' }
     }
   }

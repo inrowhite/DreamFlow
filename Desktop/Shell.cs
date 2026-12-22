@@ -10,7 +10,11 @@ sealed class Shell : Form
 {
     readonly NotifyIcon tray;
     readonly ContextMenuStrip menu = new();
-    public readonly WebView2 Web = new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17, 19, 26) };
+    public Func<Task> Attach = null!;
+    bool recovering;
+    int replacements;
+    public WebView2 Web { get; private set; } = CreateWeb();
+    static WebView2 CreateWeb() => new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17, 19, 26) };
     public bool Ready;
     bool exiting, changing, maximized;
     readonly bool smoke;
@@ -58,16 +62,16 @@ sealed class Shell : Form
             if (p.Maximized) WindowState = FormWindowState.Maximized;
         }
         Controls.Add(Web);
-        menu.Items.Add("打开 DreamFlow", null, (_, _) => RestoreWindow());
+        menu.Items.Add("打开 DreamFlow", null, async (_, _) => await RestoreWindow());
         menu.Items.Add("后台模拟未开放").Enabled = false;
-        menu.Items.Add("今日用量", null, (_, _) =>
+        menu.Items.Add("今日用量", null, async (_, _) =>
         {
-            RestoreWindow();
+            await RestoreWindow();
             MessageBox.Show(this, "尚未接入模型，今日无调用。", "今日用量");
         });
         menu.Items.Add("完全退出", null, async (_, _) => await LeaveWindow(true));
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = Text, ContextMenuStrip = menu, Visible = true };
-        tray.DoubleClick += (_, _) => RestoreWindow();
+        tray.DoubleClick += async (_, _) => await RestoreWindow();
         FormClosing += (_, e) =>
         {
             if (exiting) return;
@@ -143,15 +147,51 @@ sealed class Shell : Form
         finally { changing = false; }
     }
 
-    public void RestoreWindow()
+    public async Task RecoverBrowser()
     {
-        if (changing || exiting) return;
-        if (Ready) Web.CoreWebView2.Resume();
-        WindowState = maximized ? FormWindowState.Maximized : FormWindowState.Normal;
-        Web.Visible = true;
-        Show();
-        Activate();
-        if (Ready) _ = Web.ExecuteScriptAsync("window.reloadWorkspace?.()");
+        if (recovering || exiting || IsDisposed) return;
+        recovering = true;
+        Ready = false;
+        try
+        {
+            if (++replacements > 2) throw new InvalidOperationException();
+            journal.Flush(TimeSpan.FromSeconds(1));
+            journal = new(profile);
+            var old = Web;
+            Web = CreateWeb();
+            Controls.Remove(old);
+            old.Dispose();
+            Controls.Add(Web);
+            Show();
+            await Attach();
+            if (!smoke) tray.ShowBalloonTip(2500, Text, "界面已重建，请核对最近输入。", ToolTipIcon.Info);
+        }
+        catch
+        {
+            if (smoke) throw;
+            if (!IsDisposed)
+            {
+                MessageBox.Show("界面无法恢复，请重新打开 DreamFlow 并检查草稿恢复副本。", Text);
+                Stop();
+            }
+        }
+        finally { recovering = false; }
+    }
+
+    async Task RestoreWindow()
+    {
+        if (changing || exiting || recovering) return;
+        try
+        {
+            if (Ready) Web.CoreWebView2.Resume();
+            WindowState = maximized ? FormWindowState.Maximized : FormWindowState.Normal;
+            Web.Visible = true;
+            Show();
+            Activate();
+            if (Ready && await Web.ExecuteScriptAsync("!!window.reloadWorkspace && (window.reloadWorkspace(),true)")
+                .WaitAsync(TimeSpan.FromSeconds(5)) != "true") throw new IOException();
+        }
+        catch { await RecoverBrowser(); }
     }
 
     async Task Expect(string expression, string name)
@@ -278,7 +318,7 @@ sealed class Shell : Form
         {
             await LeaveWindow(false);
             if (Visible || !tray.Visible) throw new InvalidOperationException();
-            RestoreWindow();
+            await RestoreWindow();
             if (!Visible || await Web.ExecuteScriptAsync("!!document.querySelector('[data-ready]')") != "true")
                 throw new InvalidOperationException();
             var ids = env.GetProcessInfos().Select(p => p.ProcessId).Append(Environment.ProcessId).Distinct();

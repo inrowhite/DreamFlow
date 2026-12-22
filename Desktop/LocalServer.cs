@@ -21,7 +21,7 @@ sealed class LocalServer : IDisposable
     public const string Header = "X-DreamFlow-Session";
     public string Key { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
-    public LocalServer(Profile profile, bool verify = false)
+    public LocalServer(Profile profile, bool verify = false, bool delayPage = false)
     {
         this.profile = profile;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -40,7 +40,12 @@ sealed class LocalServer : IDisposable
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.MapHub<Changes>("/changes", o => o.Transports = HttpTransportType.LongPolling);
-        app.MapGet("/api/status", () => new { version = "0.1.0-alpha.1", directory = profile.Root });
+        int slowStart = delayPage ? 1 : 0;
+        app.MapGet("/api/status", async () =>
+        {
+            if (Interlocked.Exchange(ref slowStart, 0) == 1) await Task.Delay(8200);
+            return new { version = "0.1.0-alpha.1", directory = profile.Root };
+        });
         app.MapGet("/api/recovery", () => DraftJournal.Read(profile));
         app.MapPost("/api/recovery/{id:guid}/discard", (Guid id) =>
         {
