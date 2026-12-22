@@ -244,6 +244,8 @@ sealed class Shell : Form
             }
         }
         await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");
+        await Expect("document.body.innerText.includes('空间不足')", "backup disk feedback");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");
         for (int i = 0; i < 100; i++)
         {
             if (await Web.ExecuteScriptAsync("document.body.innerText.includes('已校验备份')") == "true") break;

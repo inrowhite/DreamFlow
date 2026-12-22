@@ -27,6 +27,7 @@ static class Program
         catch (Exception e)
         {
             if (smoke) Console.Error.WriteLine(e.GetType().Name);
+            else if (BackupSpaceException.Matches(e)) MessageBox.Show("升级空间不足，请释放磁盘空间后重新启动。", "DreamFlow");
             else MessageBox.Show("启动失败。请检查数据目录权限、剩余空间及数据库版本。", "DreamFlow");
             return 1;
         }

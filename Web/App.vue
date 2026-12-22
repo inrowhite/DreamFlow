@@ -59,7 +59,10 @@ async function backup() {
   if (!await flush()) { feedback.value='请先重试保存草稿'; return }
   busy.value = true
   try { feedback.value = '已校验备份 ' + (await api('backup', {})).name }
-  catch { feedback.value = '备份失败，请检查目录权限和剩余空间。' }
+  catch (error) {
+    feedback.value = error instanceof Error && error.message.includes('空间不足')
+      ? error.message : '备份失败，请检查目录权限和剩余空间。'
+  }
   finally { busy.value = false }
 }
 

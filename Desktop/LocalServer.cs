@@ -66,7 +66,12 @@ sealed class LocalServer : IDisposable
             catch (Exception) { /* 重连时按数据库修订恢复。 */ }
             return Results.Ok(new { revision = update.Revision + 1 });
         });
-        app.MapPost("/api/backup", () => new { name = Path.GetFileName(Backup.Create(profile)) });
+        int failBackup = verify ? 1 : 0;
+        app.MapPost("/api/backup", () =>
+        {
+            long? available = Interlocked.Exchange(ref failBackup, 0) == 1 ? 0 : null;
+            return new { name = Path.GetFileName(Backup.Create(profile, availableBytes: available)) };
+        });
         if (verify)
             app.MapGet("/api/fault", (HttpContext ctx) => Task.FromException(new Exception(ctx.Request.QueryString.Value)));
         app.StartAsync().GetAwaiter().GetResult();
@@ -90,6 +95,11 @@ sealed class LocalServer : IDisposable
             return;
         }
         try { await next(context); }
+        catch (Exception error) when (BackupSpaceException.Matches(error) && !context.Response.HasStarted)
+        {
+            context.Response.StatusCode = 507;
+            await context.Response.WriteAsJsonAsync(new { error = new BackupSpaceException().Message });
+        }
         catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested) { }
         catch (Exception)
         {

@@ -68,20 +68,25 @@ public static class Backup
             throw new InvalidDataException("副本校验失败");
     }
 
-    public static string Create(Profile profile, Action<string>? stage = null)
+    public static string Create(Profile profile, Action<string>? stage = null, long? availableBytes = null)
     {
         lock (Gate)
         {
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
             string final = Path.Combine(profile.Root, "Backups", name);
-            var copy = new Profile(final + ".partial");
+            var resources = Resources(Path.Combine(profile.Root, "Resources")).ToArray();
+            long bytes = new FileInfo(profile.Database).Length + resources.Sum(f => new FileInfo(f).Length);
+            if (File.Exists(profile.Database + "-wal")) bytes += new FileInfo(profile.Database + "-wal").Length;
+            using var staging = Staging.Begin(profile, bytes, availableBytes);
+            var copy = new Profile(staging.Partial);
             Directory.CreateDirectory(Path.GetDirectoryName(copy.Database)!);
             Directory.CreateDirectory(Path.Combine(copy.Root, "Resources"));
             using (var source = Open(profile.Database, SqliteOpenMode.ReadOnly))
             using (var destination = Open(copy.Database, SqliteOpenMode.ReadWriteCreate))
                 source.BackupDatabase(destination);
+            stage?.Invoke("database");
             var entries = new List<Entry> { Describe(copy.Root, copy.Database) };
-            foreach (var file in Resources(Path.Combine(profile.Root, "Resources")))
+            foreach (var file in resources)
             {
                 var entry = Describe(profile.Root, file);
                 var target = Path.Combine(copy.Root, entry.Path);
@@ -91,6 +96,7 @@ public static class Backup
                 stage?.Invoke("copy");
             }
             var manifest = new Manifest(1, Inspect(copy.Database), entries.ToArray());
+            stage?.Invoke("manifest");
             File.WriteAllText(Path.Combine(copy.Root, "manifest.json"), JsonSerializer.Serialize(manifest));
             stage?.Invoke("verify");
             Verify(copy.Root);
@@ -105,7 +111,8 @@ public static class Backup
         using var db = new Store(profile.Database);
         if (versions.SequenceEqual(db.Database.GetMigrations())) return;
         string backup = Create(profile, stage);
-        var candidate = Path.Combine(profile.Root, "Database", $"{Guid.NewGuid():N}.tmp");
+        using var staging = Staging.Begin(profile, new FileInfo(new Profile(backup).Database).Length);
+        var candidate = staging.Candidate;
         File.Copy(new Profile(backup).Database, candidate);
         using (var next = new Store(candidate)) next.Database.Migrate();
         stage?.Invoke("migration");

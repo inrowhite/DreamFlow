@@ -30,7 +30,14 @@ static class Recovery
         }
 
         File.WriteAllText(Path.Combine(profile.Root, "Resources", "cover.txt"), "示例资源");
-        foreach (string point in new[] { "copy", "verify", "migration", "switch" })
+        var backups = Path.Combine(profile.Root, "Backups");
+        var dbDir = Path.Combine(profile.Root, "Database");
+        string unknown = Path.Combine(backups, "unrelated.partial");
+        Directory.CreateDirectory(unknown);
+        File.WriteAllText(Path.Combine(dbDir, "external.tmp"), "keep");
+        try { Backup.Create(profile, availableBytes: 0); throw new Exception("space"); }
+        catch (BackupSpaceException) { check(true, "space preflight"); }
+        foreach (string point in new[] { "database", "copy", "manifest", "verify", "migration", "switch" })
         {
             try
             {
@@ -39,11 +46,21 @@ static class Recovery
             }
             catch (OperationCanceledException)
             {
+                check(Directory.GetDirectories(backups, "*.partial").SequenceEqual([unknown]) &&
+                    Directory.GetFiles(dbDir, "*.tmp").Select(Path.GetFileName).SequenceEqual(["external.tmp"]), "cleanup " + point);
                 using var original = new Store(profile.Database);
                 check(original.Database.GetAppliedMigrations().Count() == 1 && original.Messages.Count() == 7, point);
             }
         }
+        var abandoned = Guid.NewGuid().ToString("N");
+        var marker = Path.Combine(profile.Root, "Temp", $"dreamflow-{abandoned}.stage");
+        File.WriteAllText(marker, "DreamFlow-stage-v1");
+        var partial = Directory.CreateDirectory(Path.Combine(backups, abandoned + ".partial"));
+        var candidate = Path.Combine(dbDir, abandoned + ".tmp");
+        File.WriteAllText(candidate,"test");
         Store.Initialize(profile);
+        check(!File.Exists(marker) && !File.Exists(candidate) && !Directory.Exists(partial.FullName) &&
+            Directory.Exists(unknown) && File.Exists(Path.Combine(dbDir,"external.tmp")), "restart removes marked leftovers only");
         var saves = Directory.GetDirectories(Path.Combine(profile.Root, "Backups"))
             .Where(p => !p.EndsWith(".partial")).ToList();
         check(saves.Count == 3, "complete backups");

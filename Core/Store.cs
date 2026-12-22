@@ -38,6 +38,7 @@ public sealed class Store(string file) : DbContext
     {
         foreach (var dir in new[] { "Database", "Resources", "Logs", "Temp", "Backups" })
             Directory.CreateDirectory(Path.Combine(profile.Root, dir));
+        Staging.Recover(profile);
         using var db = new Store(profile.Database);
         if (File.Exists(profile.Database)) Backup.Upgrade(profile, stage);
         else db.Database.Migrate();
