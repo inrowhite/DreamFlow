@@ -23,6 +23,13 @@ if (args.Length == 1)
     return;
 }
 
+var fixture = Fixture.Load();
+var fake = new FakeModel(fixture.Responses);
+Check(await fake.ReplyAsync() == fixture.Responses[0] && await fake.ReplyAsync() == fixture.Responses[1], "mock");
+var actor = fixture.Find("阿远").Single();
+Check(fixture.Find("林").Single() == actor, "alias");
+var edited = actor with { Version = "v4", Name = "林远之" };
+Check(edited.Id == actor.Id && actor.Version == "v2" && actor.Name == "林远", "version");
 var profile = new Profile(Directory.CreateTempSubdirectory("DreamFlow-tests-").FullName);
 try
 {
