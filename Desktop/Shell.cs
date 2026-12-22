@@ -227,10 +227,26 @@ sealed class Shell : Form
             const pick = (i,v) => {const s=document.querySelectorAll('select')[i];s.value=v;s.dispatchEvent(new Event('change'))};
             pick(0,'demo-1')
             """);
-        await Web.ExecuteScriptAsync("pick(1,'life');document.querySelector('[data-background]').click()");
+        await Web.ExecuteScriptAsync("pick(1,'life');const openerButton=document.querySelector('[data-background]');openerButton.focus();openerButton.click()");
         if (await Web.ExecuteScriptAsync("document.querySelectorAll('select')[1].value==='life' && document.body.innerText.includes('未选择后台生活分支')") != "true")
             throw new InvalidOperationException();
-        await Web.ExecuteScriptAsync("document.querySelector('[role=dialog] button').click();pick(0,'')");
+        await Expect("document.querySelector('dialog:modal button')===document.activeElement", "dialog initial focus");
+        await Web.ExecuteScriptAsync("""
+            const modalKey=(key,props={})=>window.dispatchEvent(new KeyboardEvent('keydown',{key,...props}));
+            modalKey('Tab');modalKey('Tab',{shiftKey:true});modalKey('F11');modalKey('f',{ctrlKey:true});
+            modalKey('Escape',{isComposing:true});openerButton.focus()
+            """);
+        await Expect("document.activeElement===document.querySelector('dialog:modal button') && !document.querySelector('.focus,aside')", "dialog focus and shortcut isolation");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string previewFile)
+        {
+            await Task.Delay(200);
+            using var output = File.Open(previewFile + ".dialog.png", FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, output);
+        }
+        await Web.ExecuteScriptAsync("modalKey('Escape')");
+        await Expect("document.activeElement===openerButton && !document.querySelector('dialog[open]')", "restore trigger");
+        await Web.ExecuteScriptAsync("pick(0,'')");
+        await Expect("document.querySelectorAll('nav svg').length===6 && !!document.querySelector('header svg') && document.querySelectorAll('footer svg').length===2", "lucide icons");
         for (int i = 0; i < 6; i++)
         {
             await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].click()");

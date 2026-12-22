@@ -33,8 +33,9 @@ header button, footer span { margin-left:auto }
 header button { white-space:nowrap; color:#b8c2d7 }
 footer button { padding:4px 8px; font-size:13px }
 footer svg { height:16px }
-.shade { position:fixed; inset:0; display:grid; place-items:center; background:#09091699; z-index:5 }
-[role=dialog] { width:min(450px,90vw); padding:24px; border:1px solid #393f51; border-radius:12px; background:#1d212c }
+dialog::backdrop { background:#090916aa }
+dialog section { padding:24px }
+[role=dialog] { width:min(450px,90vw); padding:0; color:#e8eaf0; border:1px solid #393f51; border-radius:12px; background:#1d212c }
 [role=dialog] button { float:right }
 [role=dialog] h2 { margin-top:3px }
 

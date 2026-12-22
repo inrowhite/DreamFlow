@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { worlds } from './context'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { workspace } from './workspace'
 import { NConfigProvider, darkTheme, NButton } from 'naive-ui'
-import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, Coins, CircleCheck, Activity } from 'lucide-vue-next'
+import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, Coins, CircleCheck, Activity } from '@lucide/vue'
 import { api, directory, connected, problem } from './service'
 import './style.css'
 
@@ -36,9 +36,15 @@ function find() {
 window.addEventListener('keydown', e => {
   if (e.isComposing || !loaded.value) return
   const k = e.key.toLowerCase()
+  if (popup.value) {
+    if (k==='escape') popup.value=''
+    else if (k==='tab') dialog.value?.querySelector('button')?.focus()
+    else if (!(e.ctrlKey && ['s','w','f','n'].includes(k)) && k!=='f11') return
+    e.preventDefault()
+    return
+  }
   if (k==='escape') {
-    if (popup.value) popup.value=''
-    else if (focus.value) focus.value=false
+    if (focus.value) focus.value=false
     else ui.panel=false
   } else if (k==='f11') focus.value=!focus.value
   else if (e.ctrlKey && k==='s') void flush()
@@ -52,6 +58,20 @@ window.addEventListener('keydown', e => {
 const page = computed(() => pages[ui.active])
 
 const popup = ref('')
+const dialog = ref<HTMLDialogElement>()
+let trigger: HTMLElement | null = null
+watch(popup, value => {
+  if (value) {
+    trigger = document.activeElement as HTMLElement
+    dialog.value?.showModal()
+    dialog.value?.querySelector('button')?.focus()
+  } else {
+    dialog.value?.close()
+    const target = trigger?.isConnected && trigger!==document.body
+      ? trigger : document.querySelector<HTMLElement>('nav [aria-current=true]')
+    target?.focus()
+  }
+}, {flush:'post'})
 
 const feedback = ref('')
 const busy = ref(false)
@@ -151,10 +171,10 @@ async function backup() {
         <button @click="saveState.includes('失败') ? flush() : popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
         <span>{{ connected ? '本机服务已连接' : '连接已断开' }}</span>
       </footer>
-      <div class="shade" v-if="popup" @click.self="popup=''">
-        <section role="dialog" aria-modal="true">
+      <dialog ref="dialog" role="dialog" aria-labelledby="popup-title" @cancel.prevent="popup=''" @click.self="popup=''">
+        <section>
           <button aria-label="关闭" @click="popup=''"><X/></button>
-          <h2>{{ popup }}</h2>
+          <h2 id="popup-title">{{ popup }}</h2>
           <template v-if="popup==='后台状态'">
             <p>未选择后台生活分支。切换浏览对象不会启动模拟。</p>
             <p>故事时间未启用 · 主动消息 0 条 · 后台请求 0 次</p>
@@ -163,7 +183,7 @@ async function backup() {
           <p v-else-if="popup==='模型配置暂未开放'">模型配置将在下一试用节点开放，你仍可使用本地随手记。</p>
           <p v-else>尚未接入模型，今天没有产生费用。</p>
         </section>
-      </div>
+      </dialog>
     </div>
   </n-config-provider>
 </template>
