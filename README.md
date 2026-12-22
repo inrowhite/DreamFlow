@@ -27,4 +27,4 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 接手前核对工作区、当前分支、远端提交和开发计划末尾的交接记录。办公端以示例世界和模拟响应为主，家用端验证长期运行及游戏并行。两端使用独立资料库。凭据、私人创作与聊天、数据库、日志和备份不得提交到仓库。
 
-在仓库根目录依次运行 `dotnet restore --locked-mode`、`dotnet build --no-restore` 和 `dotnet run --project Desktop --no-build`。末尾追加 `-- --smoke` 自动验证启动与退出。
+在仓库根目录依次运行 `npm.cmd --prefix Web ci`、`npm.cmd --prefix Web run build`、 `dotnet restore --locked-mode`、`dotnet build --no-restore` 和 `dotnet run --project Desktop --no-build`。末尾追加 `-- --smoke` 自动验证启动与退出。
