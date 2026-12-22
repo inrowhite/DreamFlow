@@ -10,8 +10,18 @@ static class Program
     {
         ApplicationConfiguration.Initialize();
         bool smoke = args.Contains("--smoke");
-        var profile = smoke ? new Profile(Directory.CreateTempSubdirectory().FullName) : Profile.Current;
-        try { return Run(profile, smoke); }
+        try
+        {
+            if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html")))
+            {
+                const string message = "界面文件缺失，请重新完整解压 DreamFlow。";
+                if (smoke) Console.Error.WriteLine(message);
+                else MessageBox.Show(message, "DreamFlow");
+                return 4;
+            }
+            var profile = smoke ? new Profile(Directory.CreateTempSubdirectory("DreamFlow-smoke-").FullName) : Profile.Current;
+            return Run(profile, smoke);
+        }
         catch (Exception e)
         {
             if (smoke) Console.Error.WriteLine(e.GetType().Name);
