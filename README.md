@@ -11,7 +11,7 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 | [产品需求 v0.8](./DreamFlow-PRD.md) | 第 2 章确定首版边界，第 10 章列出 32 组、36 项验收 |
 | [技术设计 v0.6](./DreamFlow-Technical-Design.md) | 运行结构、分支与身份、并发提交、来源权限、付费任务和恢复 |
 | [界面与交互 v0.3](./DreamFlow-UI-Design.md) | 六个页面、关键操作与[视觉原型](./design/preview-v1/) |
-| [开发计划 v0.4](./DreamFlow-Development-Plan.md) | v0.1 至 v1.0 路线、双机约定、TP-01～TP-08、评审处置和交接记录 |
+| [开发计划 v0.5](./DreamFlow-Development-Plan.md) | v0.1 至 v1.0 路线、双机约定、TP-01～TP-08、评审处置和交接记录 |
 | [Kimi 独立评审原文](./DreamFlow-Independent-Review-Kimi.md) | 基于提交 bb9ad1d 的历史评审。后续决定以四份现行文档为准 |
 
 ## 首版边界
