@@ -2,7 +2,7 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**当前状态**为开发前设计阶段。仓库包含规划文档、评审和八张视觉原型，尚无可运行应用。下一项为 **DF-001**，建立桌面宿主与后端工程。构建、运行和测试步骤将在工程建立并验证后补充。
+**当前状态** 正在开发 v0.1.0-alpha.1。
 
 ## 阅读顺序
 
@@ -26,3 +26,5 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 采用 Windows x64、.NET 10 SDK、ASP.NET Core、WinForms、WebView2 Runtime、Vue 3、TypeScript、Node.js 24、npm 11、SQLite、EF Core 和 Git。具体依赖版本随工程建立锁定。
 
 接手前核对工作区、当前分支、远端提交和开发计划末尾的交接记录。办公端以示例世界和模拟响应为主，家用端验证长期运行及游戏并行。两端使用独立资料库。凭据、私人创作与聊天、数据库、日志和备份不得提交到仓库。
+
+在仓库根目录依次运行 `dotnet restore --locked-mode`、`dotnet build --no-restore` 和 `dotnet run --project Desktop --no-build`。末尾追加 `-- --smoke` 自动验证启动与退出。
