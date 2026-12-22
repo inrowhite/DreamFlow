@@ -79,6 +79,18 @@ sealed class Shell : Form
 
     public async Task Exercise()
     {
+        for (int i = 0; i < 6; i++)
+        {
+            await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].click()");
+            if (await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].getAttribute('aria-current')==='true' && !!document.querySelector('main h2')") != "true")
+                throw new InvalidOperationException();
+            if (i == 0 && Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string preview)
+            {
+                await Task.Delay(250);
+                using var file = File.Open(preview, FileMode.CreateNew);
+                await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+            }
+        }
         await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");
         for (int i = 0; i < 100; i++)
         {
