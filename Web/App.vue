@@ -141,7 +141,7 @@ async function backup() {
             <button data-online :aria-pressed="section==='online'" @click="section='online'"><Globe/>在线调用</button>
             <button data-storage :aria-pressed="section==='storage'" @click="section='storage'"><Archive/>数据与备份</button>
           </div>
-          <Providers v-show="section==='models'"/>
+          <Providers :visible="section==='models'" v-show="section==='models'"/>
           <Agents v-if="section==='agents'"/>
           <Billing v-if="section==='billing'"/>
           <Online v-if="section==='online'"/>

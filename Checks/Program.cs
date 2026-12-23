@@ -8,6 +8,12 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if(args is ["--crash",var root,var stage])
+{
+    await CrashChecks.Child(root,stage);
+    return;
+}
+
 if (args.Length == 1)
 {
     var existing = new Profile(args[0]);
@@ -69,6 +75,7 @@ try
     await DirectoryChecks.Run(profile, Check);
     BillingChecks.Run(profile, Check);
     await GatewayChecks.Run(profile, Check);
+    await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };
     Check(first.Save(profile) && !first.Save(profile), "stale workspace rejected");

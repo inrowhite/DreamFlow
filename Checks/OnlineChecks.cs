@@ -17,6 +17,7 @@ static class OnlineChecks
         public string Address="";
         public bool RequestsValid=true;
         public bool Thinking;
+        public bool Large;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             Count++;
@@ -40,6 +41,12 @@ static class OnlineChecks
                 """)};
             if (Mode=="redirect") return new(HttpStatusCode.Redirect){Content=new StringContent(secret)};
             if (Mode=="timeout") throw new OperationCanceledException();
+            if (Large)
+            {
+                var line="data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"padding\":\""+new string('x',1100)+"\"}\n\n";
+                return new(HttpStatusCode.OK){Content=new StringContent(string.Concat(Enumerable.Repeat(line,4096))+
+                    "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":256}}\n\ndata: [DONE]\n\n")};
+            }
             if (Mode=="stream")
                 return new(HttpStatusCode.OK){Content=new StringContent("""
                     data: {"choices":[{"delta":{"content":"O"}}]}
@@ -63,6 +70,26 @@ static class OnlineChecks
     {
         var p=new Profile(Path.Combine(parent.Root,"online"));
         Store.Initialize(p);
+        var side=Path.Combine(p.Root,"Temp","online-trial.json");
+        foreach(var suffix in new[]{".new",".invalid",".parts",".other"})
+        {
+            File.WriteAllText(side+suffix,"sample");
+            File.SetLastWriteTimeUtc(side+suffix,DateTime.UtcNow.AddDays(-2));
+        }
+        using(var cleanup=new ModelGateway(p,new OnlineCompletions(p,(_,_)=>"")))
+            check(!File.Exists(side+".new") && !File.Exists(side+".invalid") && !File.Exists(side+".parts") && File.Exists(side+".other"),
+                "clean expired sidecars only");
+        foreach(var (fields,expected) in new (string,int?)[]{
+            (""" "prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":2 """,8),
+            (""" "prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":3 """,null),
+            (""" "prompt_cache_hit_tokens":8,"prompt_cache_miss_tokens":2,"prompt_tokens_details":{"cached_tokens":7} """,null)})
+        {
+            var response="""{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":1,"""+fields+"}}";
+            await foreach(var part in CompletionReader.Parse(new StringReader(response),false))
+                if(part.Done && part.Usage is {} usage)
+                    check(usage.Cached==expected && new Price("priced","CNY",3,10,1,"CNY",1)
+                        .Cost(usage.Input,usage.Output,usage.Cached)==(expected==8?0.000024m:0.000040m),"cache contract to cost");
+        }
         var catalog=new ModelCatalog(p,new Vault());
         var live=new Billing(p,online:true);
         var demo=new Billing(p);
@@ -152,6 +179,16 @@ static class OnlineChecks
         var limited=Next();
         Reject(()=>gateway.Start(limited.Quote.Request.Id,true),"cumulative TP-03 cap");
         live.Configure(live.Capture().Budget with {TestLimit=1});
+        wire.Large=true;
+        wire.Mode="stream";
+        var large=gateway.Preview(new(Guid.Empty,"actor",new(provider.Id,model.ModelId),"test","","ok",true,gateway.Read().Turn!.Id));
+        var beforeLarge=gateway.Read().Sequence;
+        gateway.Start(large.Quote.Request.Id,true);
+        await gateway.WaitAsync();
+        check(gateway.Read() is {Turn.State:"completed",Turn.Reply.Length:4096,BillingState:"settled"} &&
+            gateway.Read().Sequence-beforeLarge<100,"SSE >4 MiB with bounded checkpoints");
+        wire.Large=false;
+        wire.Mode="timeout";
         var stale=Next();
         catalog.Bind(provider.Id,provider.Revision,Guid.NewGuid());
         Reject(()=>gateway.Start(stale.Quote.Request.Id,true),"changed credentials invalidate preview");

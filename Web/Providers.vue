@@ -1,7 +1,35 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { Plus, KeyRound, Play, Trash2, Server } from '@lucide/vue'
-import { api, connected } from './service'
+import { api, connected, changes } from './service'
+import { verification, type Entry } from './verification'
+
+const props=defineProps<{visible:boolean}>()
+const entries=ref<Entry[]>()
+let generation=0
+async function refreshReport(){
+  if(!props.visible)return
+  const current=++generation
+  try {
+    const data=await api('online/billing')
+    if(current===generation) entries.value=data.entries
+  } catch { if(current===generation)entries.value=undefined }
+}
+function status(model:string){
+  if(!saved.value)return '保存后核对验证状态'
+  if(!entries.value)return '验证记录暂不可用'
+  const rows=verification(entries.value,draft.value,model)
+  if(!rows.some(r=>r.date))return '未验证'
+  const passed=rows.filter(r=>r.ok).length
+  return (passed===3?'三项均通过':passed?'部分通过':'尚未通过')+' · '+rows.map(r=>
+    r.label+' '+(r.ok?'通过':r.result)+(r.date?' '+r.date+' 用量'+r.usage:'')).join(' · ')
+}
+watch([()=>props.visible,connected],()=>void refreshReport(),{immediate:true})
+watch(()=>props.visible,visible=>{
+  if(visible && !dirty.value && !busy.value)void run(()=>load(draft.value.id===empty?undefined:draft.value.id))
+})
+onMounted(()=>changes.on('onlineTrial',refreshReport))
+onUnmounted(()=>changes.off('onlineTrial',refreshReport))
 
 const empty = '00000000-0000-0000-0000-000000000000'
 function model() {
@@ -185,7 +213,7 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
         </div>
         <article v-for="(m,i) in spec.models" :key="i" class="card">
           <div class="row">
-            <strong><Server/>模型 {{i+1}}</strong><small>未验证</small>
+            <strong><Server/>模型 {{i+1}}</strong><small data-verification>{{status(m.modelId)}}</small>
             <button type="button" @click="spec.models.splice(i,1)"><Trash2/>移除</button>
           </div>
           <div class="grid">

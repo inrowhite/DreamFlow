@@ -121,6 +121,8 @@ function command(action:string) {
     if (action==='clear') { text.value=extra.value=''; invalidate() }
   })
 }
+import { pollWhileRunning } from './verification'
+pollWhileRunning(running,update)
 onMounted(()=>{changes.on('trial',update);void run(load)})
 onUnmounted(()=>changes.off('trial',update))
 watch(connected,ok=>{invalidate();if(ok)void update()})

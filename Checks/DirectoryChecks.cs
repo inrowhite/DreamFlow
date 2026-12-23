@@ -49,6 +49,11 @@ static class DirectoryChecks
             await Reject(()=>ModelGateway.Discover(profile,id,row.Revision,late,(_,_)=>secret,default),"discard stale "+preset.Code);
             catalog.Delete(id,catalog.List().Single(p=>p.Id==id).Revision);
         }
+        using var grok=new HttpClient(new Handler(_=>Json("""
+            {"data":[{"id":"latest","aliases":[],"context_length":131072,"object":"model","owned_by":"xai"}],"object":"list"}
+            """)));
+        check((await ProviderDirectory.Discover(grok,"https://api.grok.com/v1",secret,default)).SequenceEqual(["latest"]),
+            "Grok public list envelope");
         string address=ProviderDirectory.Presets[0].Address;
         using var empty=new HttpClient(new Handler(_=>Json("""{"data":[]}""")));
         check((await ProviderDirectory.Discover(empty,address,secret,default)).Length==0,"empty directory");

@@ -51,10 +51,50 @@ public sealed class ModelGateway : IDisposable
         online=source is OnlineCompletions;
         ledger=new(profile,online:online);
         path=Path.Combine(profile.Root,"Temp",online?"online-trial.json":"trial.json");
+        foreach (var file in new[]{path+".new",path+".invalid",path+".parts"})
+            if (File.Exists(file) && File.GetLastWriteTimeUtc(file)<DateTime.UtcNow.AddHours(-24)) File.Delete(file);
         Restore();
     }
 
     // 单个隔离试聊。只保留最近一次恢复副本，旧轮次仅在本机内存中存在。
+    internal Action<TrialTurn>? Persisted { get; init; }
+
+    // 只追加已展示的正文增量。每次外发从空文件开始，恢复时只接受同一请求的完整记录。
+    void Append(TrialTurn next)
+    {
+        int previous=turn!.Reply.Length;
+        using(var file=new FileStream(path+".parts",previous==0?FileMode.Create:FileMode.Append,FileAccess.Write,FileShare.None))
+        {
+            using var writer=new BinaryWriter(file);
+            if(previous==0) writer.Write(next.Id.ToByteArray());
+            var bytes=System.Text.Encoding.UTF8.GetBytes(next.Reply[previous..]);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+            file.Flush(true);
+        }
+        turn=next;
+        sequence++;
+        Persisted?.Invoke(next);
+    }
+
+    string RestoreParts(TrialTurn current)
+    {
+        if(current.Reply.Length>0 || !File.Exists(path+".parts"))return current.Reply;
+        using var file=File.OpenRead(path+".parts");
+        using var reader=new BinaryReader(file);
+        if(!reader.ReadBytes(16).SequenceEqual(current.Id.ToByteArray()))return "";
+        var reply=new System.Text.StringBuilder();
+        while(file.Length-file.Position>=4)
+        {
+            var length=reader.ReadInt32();
+            if(length<=0 || length>file.Length-file.Position || length>48*1024*1024)break;
+            var text=System.Text.Encoding.UTF8.GetString(reader.ReadBytes(length));
+            if(text.Length>16*1024*1024-reply.Length)break;
+            reply.Append(text);
+        }
+        return reply.ToString();
+    }
+
     void Persist(TrialTurn value)
     {
         using (var file=new FileStream(path+".new",FileMode.Create,FileAccess.Write,FileShare.None))
@@ -63,8 +103,15 @@ public sealed class ModelGateway : IDisposable
             file.Flush(true);
         }
         File.Move(path+".new",path,true);
+        if(value.State is "received" or "draft")
+        {
+            try { File.Delete(path+".parts"); }
+            catch(IOException) { /* 完整副本已落盘，启动时按期限清理。 */ }
+            catch(UnauthorizedAccessException) { }
+        }
         turn=value;
         sequence++;
+        Persisted?.Invoke(value);
     }
 
     void Restore()
@@ -88,7 +135,7 @@ public sealed class ModelGateway : IDisposable
         { File.Delete(path); turn=null; return; }
         if (turn.State=="received") Commit();
         else if (turn.State is "reserved" or "running")
-            Persist(turn with { State="draft", Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。" });
+            Persist(turn with { State="draft", Reply=turn.State=="running"?RestoreParts(turn):turn.Reply, Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。" });
     }
 
     static bool Valid(TrialTurn item)
@@ -203,8 +250,12 @@ public sealed class ModelGateway : IDisposable
     {
         var id=plan.Quote.Request.Id;
         bool sent=false;
+        var reply=new System.Text.StringBuilder();
+        long checkpoint=0;
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(stop);
-        limit.CancelAfter(TimeSpan.FromSeconds(plan.Input.Scenario=="timeout"?2:45));
+        var timeout=TimeSpan.FromSeconds(plan.Input.Scenario=="timeout"?2:
+            online?Math.Clamp(plan.Quote.Request.Output/10,45,1800):45);
+        limit.CancelAfter(timeout);
         try
         {
             lock (sync)
@@ -225,7 +276,15 @@ public sealed class ModelGateway : IDisposable
                 lock (sync)
                 {
                     limit.Token.ThrowIfCancellationRequested();
-                    var next=turn! with { Reply=turn!.Reply+part.Text };
+                    if (online && plan.Input.Stream) limit.CancelAfter(timeout);
+                    if (part.Text.Length>16*1024*1024-reply.Length)
+                        throw new CatalogError("正文超过本机接收范围，请核对用量。");
+                    reply.Append(part.Text);
+                    // 首片立即可见。流式高频片段合并写入，正常结束和取消都保存剩余内容。
+                    long now=Environment.TickCount64;
+                    if (online && !part.Done && checkpoint!=0 && now-checkpoint<250) continue;
+                    checkpoint=now;
+                    var next=turn! with { Reply=reply.ToString() };
                     if (part.Done)
                     {
                         bool valid=!part.Incomplete && Valid(next) && (online || Agents.Tokens(next.Reply)<=plan.Quote.Request.Output);
@@ -235,7 +294,7 @@ public sealed class ModelGateway : IDisposable
                         Commit();
                         return;
                     }
-                    Persist(next);
+                    if (online && plan.Input.Stream) Append(next); else Persist(next);
                 }
                 await Signal();
             }
@@ -255,7 +314,7 @@ public sealed class ModelGateway : IDisposable
                         _ => ("结果不明","生成中断，未自动重发，请核对用量。")
                     };
                     if (sent) ledger.Finish(id,outcome,null); else ledger.Release(id);
-                    Persist(turn! with { State="draft", Outcome=outcome, Notice=notice });
+                    Persist(turn! with { State="draft", Reply=reply.ToString(), Outcome=outcome, Notice=notice });
                 }
             }
         }
@@ -278,6 +337,9 @@ public sealed class ModelGateway : IDisposable
             Idle();
             if ((turn?.Id ?? Guid.Empty)!=id) throw new CatalogError("试聊已变化，请刷新。");
             File.Delete(path);
+            File.Delete(path+".new");
+            File.Delete(path+".invalid");
+            File.Delete(path+".parts");
             history.Clear();
             turn=null;
             preview=null;

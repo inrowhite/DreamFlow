@@ -5,9 +5,7 @@ import Billing from './Billing.vue'
 
 type Model={modelId:string,output:number,pricing:string,streaming:boolean,structured:boolean}
 type Provider={id:string,revision:string,configured:boolean,spec:{name:string,address:string,models:Model[]}}
-type Quote={providerRevision:string,service:string,request:{id:string,provider:string,model:string,test:string|null,input:number,output:number},
-  estimate:number,needsConfirmation:boolean,price:{accounting:string,kind:string}}
-type Entry={day:string,outcome:string,state:string,tokens:{manual:boolean}|null,details:{quote:Quote,started:string}}
+import { verification, pollWhileRunning, type Entry, type Quote } from './verification'
 type Preview={messages:{role:string,content:string}[],quote:Quote,address:string,json:boolean,input:{stream:boolean},omitted:number}
 type State={sequence:number,turn:{id:string,state:string,usage:{output:number,reasoning:number|null}|null,reply:string,text:string,notice:string,test:string|null}|null,
   billingState:string,amount:number|null,currency:string}
@@ -25,7 +23,7 @@ watch(selected,()=>{thinking.value=false})
 const question=ref('')
 const extra=ref('')
 const mode=ref('plain')
-const tests=[{id:'plain',label:'普通文本'},{id:'stream',label:'流式输出'},{id:'json',label:'结构化 JSON'}]
+
 const currentMode=computed(()=>tab.value==='chat'?'ok':mode.value)
 const state=ref<State>()
 const turn=computed(()=>state.value?.turn)
@@ -35,17 +33,8 @@ const preview=ref<Preview>()
 const busy=ref(false)
 const error=ref('')
 const warning=ref('')
-const report=computed(()=>tests.map(t=>{
-  const row=records.value.find(r=>{
-    const q=r.details.quote
-    return q.request.test===t.id && q.request.provider===active.value?.provider.id &&
-      q.providerRevision===active.value?.provider.revision && q.request.model===active.value?.model.modelId
-  })
-  const ok=row?.outcome==='成功'
-  const usage=!!row?.tokens && !row.tokens.manual
-  return {...t,date:row?.day,ok:ok&&usage,result:!row?'未验证':ok?'回复通过':row.outcome,
-    usage:!row?'—':usage?'已返回':'未返回'}
-}))
+const report=computed(()=>verification(records.value,active.value?.provider,active.value?.model.modelId))
+pollWhileRunning(running,update)
 const matched=computed(()=>report.value.filter(t=>t.ok).length)
 function cost(amount:number,currency:string) {
   return currency+' '+amount.toLocaleString('zh-CN',{maximumFractionDigits:14,minimumFractionDigits:2})

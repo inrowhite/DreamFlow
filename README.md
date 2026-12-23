@@ -2,7 +2,7 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**当前状态** v0.1.0-alpha.2-preview.4 已接入 Chat Completions 在线试聊和 TP-03 兼容性测试，默认在线额度为零。DeepSeek deepseek-flash 已通过普通、流式和 JSON 实测，第二家服务待验证。世界和分支为布局示例，正式角色、聊天和小说正文尚未开放。
+**当前状态** v0.1.0-alpha.2-preview.5 已接入 Chat Completions 在线试聊和 TP-03 兼容性测试，默认在线额度为零。DeepSeek deepseek-flash、Gemini gemini-4-neon 已通过普通、流式和 JSON 实测，本次 Gemini 测试使用免费 API，DeepSeek 账单对照待完成。供应商页与在线页共用验证记录。世界和分支为布局示例，正式角色、聊天和小说正文尚未开放。
 
 **DeepSeek 在线试聊** 内置 deepseek-flash 默认关闭思考，可手动开启。模型上限约束 Agent 单次输出，预设单次为 512 Token，推理和正文共享此额度。两种模式均已用固定示例验证。
 

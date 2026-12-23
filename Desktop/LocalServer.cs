@@ -23,8 +23,13 @@ sealed class LocalServer : IDisposable
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
             if (request.RequestUri?.Host!="api.deepseek.com") throw new InvalidOperationException();
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
-                """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2}}""") });
+            return Delayed(token);
+        }
+        static async Task<HttpResponseMessage> Delayed(CancellationToken token)
+        {
+            await Task.Delay(500,token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2}}""") };
         }
     }
     record TrialCommand(Guid Id, bool Confirmed = false);
@@ -72,7 +77,7 @@ sealed class LocalServer : IDisposable
         gateway = new ModelGateway(profile, new MockCompletions(), () => hub.Clients.All.SendAsync("trial"));
         var vault=new WindowsCredentials(profile);
         online=new ModelGateway(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null),
-            ()=>hub.Clients.All.SendAsync("onlineTrial"));
+            ()=>verify ? Task.CompletedTask : hub.Clients.All.SendAsync("onlineTrial"));
         MapTrial("/api/online/trial",online);
         app.MapGet("/api/agents", agents.Read);
         app.MapPost("/api/agents", (AgentEdit edit) => agents.Edit(edit));

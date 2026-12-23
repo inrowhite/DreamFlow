@@ -16,6 +16,14 @@ public static class CompletionReader
         if (usage.TryGetProperty("prompt_tokens_details",out var details) && details.ValueKind==JsonValueKind.Object &&
             details.TryGetProperty("cached_tokens",out var n) && n.ValueKind==JsonValueKind.Number &&
             n.TryGetInt32(out var count) && count>=0 && count<=i) cached=count;
+        if (usage.TryGetProperty("prompt_cache_hit_tokens",out var hit) ||
+            usage.TryGetProperty("prompt_cache_miss_tokens",out _))
+        {
+            cached=hit.ValueKind==JsonValueKind.Number && hit.TryGetInt32(out var h) && h>=0 && h<=i &&
+                usage.TryGetProperty("prompt_cache_miss_tokens",out var miss) &&
+                miss.ValueKind==JsonValueKind.Number && miss.TryGetInt32(out var m) && m==i-h &&
+                (cached==null || cached==h) ? h : null;
+        }
         int? reasoning=null;
         if (usage.TryGetProperty("completion_tokens_details",out var outputDetails) &&
             outputDetails.ValueKind==JsonValueKind.Object && outputDetails.TryGetProperty("reasoning_tokens",out var r) &&

@@ -72,7 +72,7 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
             _ => "服务未接受请求，未跳转或自动重试。"
         });
         using var stream=await response.Content.ReadAsStreamAsync(token);
-        using var reader=new LimitedReader(stream);
+        using var reader=new LimitedReader(stream,plan.Input.Stream,plan.Quote.Request.Output);
         var prefix=new StringBuilder();
         await foreach (var part in CompletionReader.Parse(reader,plan.Input.Stream,token))
         {
@@ -85,10 +85,13 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         }
     }
 
-    sealed class LimitedReader(Stream stream) : TextReader
+    // SSE 每个片段都有独立 JSON 信封。总传输量与单行分别限流，避免整条流驻留内存。
+    sealed class LimitedReader(Stream stream,bool streaming,int output) : TextReader
     {
         readonly StreamReader inner=new(stream,Encoding.UTF8);
-        readonly char[] buffer=new char[4096];
+        const int MaxLine=16*1024*1024;
+        readonly long limit=streaming?Math.Clamp(1024L*output,8L<<20,1024L<<20):MaxLine;
+        readonly char[] buffer=new char[8192];
         int position, count, total;
         async ValueTask<int> Next(CancellationToken token)
         {
@@ -98,7 +101,7 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
                 position=0;
                 if (count==0) return -1;
                 total+=count;
-                if (total>4*1024*1024) throw new InvalidDataException();
+                if (total>limit) throw new CatalogError("响应超过本机读取范围，请核对用量并降低单次输出。");
             }
             return buffer[position++];
         }
@@ -110,6 +113,7 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
                 int next=await Next(token);
                 if (next<0) return line.Length==0?null:line.ToString();
                 if (next=='\n') return line.ToString().TrimEnd('\r');
+                if (line.Length>=MaxLine) throw new CatalogError("单行响应过长，请核对用量。");
                 line.Append((char)next);
             }
         }

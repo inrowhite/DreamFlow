@@ -394,7 +394,7 @@ sealed class Shell : Form
         await Expect("!!liveField('live-send') && document.body.innerText.includes('Reply with only')","fixed TP preview");
         if (new Billing(profile,online:true).Capture().Entries.Length!=0) throw new InvalidOperationException();
         await Web.ExecuteScriptAsync("liveField('live-send').click()");
-        await Expect("liveField('online-result')?.innerText.includes('已结算') && document.body.innerText.includes('已返回')","TP response and usage via offline handler");
+        await Expect("liveField('online-result')?.innerText.includes('已结算') && document.body.innerText.includes('已返回')","TP response and usage without push");
         if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
         {
             await Web.ExecuteScriptAsync("document.querySelector('main').scrollTop=0");
@@ -409,6 +409,8 @@ sealed class Shell : Form
         await Expect("liveField('live-send') && document.body.innerText.includes('思考模式已关闭')","chat thinking preview");
         await Web.ExecuteScriptAsync("liveField('thinking').click()");
         await Expect("!liveField('live-send')","thinking change invalidates approval");
+        await Web.ExecuteScriptAsync("liveField('models').click()");
+        await Expect("liveField('verification')?.innerText.includes('部分通过')","provider reflects TP record");
     }
 
     public async Task Exercise()
