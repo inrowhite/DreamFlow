@@ -1,4 +1,4 @@
-# DreamFlow v0.1.0-alpha.2-preview.6 试用包
+# DreamFlow v0.1.0-alpha.2-preview.7 试用包
 
 Windows x64。解压到新文件夹，双击 DreamFlow.exe。已包含 .NET 运行时。需要 Microsoft Edge WebView2 Evergreen Runtime，缺失时请先安装。首次打开需要本机回环通信和数据目录写入权限。
 

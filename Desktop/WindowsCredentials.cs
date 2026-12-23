@@ -135,7 +135,7 @@ static class CredentialDialog
                 return new("已移除本机凭据。",id);
             }
 
-            using var dialog = new Form { Text = "DreamFlow · 设置本机凭据", ClientSize = new Size(500, 220),
+            using var dialog = new Form { Text = "DreamFlow · 设置本机凭据", Icon = owner.Icon, ClientSize = new Size(500, 220),
                 StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
                 MinimizeBox = false, MaximizeBox = false, AutoScaleMode = AutoScaleMode.Dpi };
             var target = new TextBox { Left = 18, Top = 14, Width = 462, Height = 66, ReadOnly = true,

@@ -4,9 +4,11 @@
     <UseWindowsForms>true</UseWindowsForms>
     <TargetFramework>net10.0-windows</TargetFramework>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ApplicationIcon>../design/logo/DreamFlow.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="DreamFlow.DreamFlow.ico" />
     <ProjectReference Include="../Core/Core.csproj" />
   </ItemGroup>
   <ItemGroup>

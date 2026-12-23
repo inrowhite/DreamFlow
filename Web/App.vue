@@ -99,7 +99,7 @@ async function backup() {
     <div v-if="!loaded" class="loading">{{ problem || '正在恢复工作区…' }}</div>
     <div v-else class="shell" :class="{focus}" :data-ready="connected || undefined">
       <header>
-        <strong><Feather/>DreamFlow</strong>
+        <strong><img src="../design/logo/DreamFlow.svg" width="28" height="28" alt="">DreamFlow</strong>
         <select aria-label="浏览世界" v-model="view.world" @change="view.branch=current.branches[0].id">
           <option v-for="world in worlds" :value="world.id" :key="world.id">{{ world.name }}</option>
         </select>

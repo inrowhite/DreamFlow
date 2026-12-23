@@ -9,6 +9,7 @@ namespace DreamFlow;
 sealed class Shell : Form
 {
     readonly NotifyIcon tray;
+    readonly Icon appIcon = new(typeof(Shell), "DreamFlow.ico");
     readonly ContextMenuStrip menu = new();
     public Func<Task> Attach = null!;
     bool recovering;
@@ -43,6 +44,7 @@ sealed class Shell : Form
         this.profile = profile;
         journal = new(profile);
         Text = "DreamFlow";
+        Icon = appIcon;
         Size = new(1280, 800);
         MinimumSize = new(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
@@ -72,7 +74,7 @@ sealed class Shell : Form
             MessageBox.Show(this, $"在线 {live.Tokens} Token，待结算 {live.Pending} 笔。\n模拟 {totals.Tokens} Token，待结算 {totals.Pending} 笔。", "今日用量");
         });
         menu.Items.Add("完全退出", null, async (_, _) => await LeaveWindow(true));
-        tray = new NotifyIcon { Icon = SystemIcons.Application, Text = Text, ContextMenuStrip = menu, Visible = true };
+        tray = new NotifyIcon { Icon = appIcon, Text = Text, ContextMenuStrip = menu, Visible = true };
         tray.DoubleClick += async (_, _) => await RestoreWindow();
         FormClosing += (_, e) =>
         {
@@ -422,6 +424,8 @@ sealed class Shell : Form
 
     public async Task Exercise()
     {
+        if (Icon != appIcon || tray.Icon != appIcon) throw new InvalidOperationException("应用图标未加载");
+        await Expect("document.querySelector('header strong img')?.naturalWidth > 0 && !!document.querySelector('link[rel=icon]')", "DreamFlow logo");
         await Expect("document.body.innerText.includes('已恢复可用草稿')", "malformed layout fallback");
         await Web.ExecuteScriptAsync("""
             const pick = (i,v) => {const s=document.querySelectorAll('select')[i];s.value=v;s.dispatchEvent(new Event('change'))};
@@ -574,7 +578,7 @@ sealed class Shell : Form
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { tray.Dispose(); menu.Dispose(); }
+        if (disposing) { tray.Dispose(); menu.Dispose(); appIcon.Dispose(); }
         base.Dispose(disposing);
     }
 }
