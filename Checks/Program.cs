@@ -75,6 +75,8 @@ try
     PeopleChecks.Run(profile, Check);
     OwnershipChecks.Run(profile, Check);
     SchemaChecks.Run(profile, Check);
+    await ImageChecks.Run(profile, Check);
+    ProfileChecks.Run(profile, Check);
     CatalogChecks.Run(profile, Check);
     await DirectoryChecks.Run(profile, Check);
     BillingChecks.Run(profile, Check);

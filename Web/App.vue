@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ResourceReview from './ResourceReview.vue'
 import WorldPage from './WorldPage.vue'
 import PeoplePage from './PeoplePage.vue'
 import { computed, ref, watch } from 'vue'
@@ -92,7 +93,7 @@ async function backup() {
   busy.value = true
   try { feedback.value = '已校验备份 ' + (await api('backup', {})).name }
   catch (error) {
-    feedback.value = error instanceof Error && error.message.includes('空间不足')
+    feedback.value = error instanceof Error && (error.message.includes('空间不足') || error.message.includes('校验失败'))
       ? error.message : '备份失败，请检查目录权限和剩余空间。'
   }
   finally { busy.value = false }
@@ -161,13 +162,14 @@ async function backup() {
           <h2><Archive/>{{ page[2] }}</h2>
           <p>{{ page[3] }}</p>
           <p>数据目录</p><code>{{ directory }}</code>
+          <ResourceReview v-if="section==='storage'"/>
           <n-button data-backup type="primary" :loading="busy" :disabled="!connected" @click="backup">立即备份</n-button>
           <p role="status">{{ feedback }}</p>
           </section>
         </div>
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
           :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" @open="open" @launch="launch"/>
-        <PeoplePage v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" @worlds="open(0)"/>
+        <PeoplePage v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" :context-branch="view.branch" @worlds="open(0)"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>

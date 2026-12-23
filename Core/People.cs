@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 
 namespace DreamFlow.Core;
@@ -7,10 +8,14 @@ namespace DreamFlow.Core;
 public record UserProfile(string Nickname, string Introduction);
 public record PersonCommand(Guid OperationId, Guid Revision, string Action, Guid? Id = null, Guid? WorldId = null,
     Guid? BranchId = null, Guid? EnvironmentId = null, string? Name = null, string? Text = null,
-    string? Mode = null, Guid? OtherId = null, Guid[]? Selected = null, Guid? RelationId = null);
-public record CardText(Guid Id, Guid CardId, int Number, string Name, string Text, Guid? SourceRevisionId);
+    string? Mode = null, Guid? OtherId = null, Guid[]? Selected = null, Guid? RelationId = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Picture? Picture = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Outfit? Outfit = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ProfileInput? Archive = null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Guid? FragmentId = null);
+public record CardText(Guid Id, Guid CardId, int Number, string Name, string Text, Guid? SourceRevisionId, string Level);
 public record Roster(Guid Revision, UserProfile Profile, CharacterCard[] Cards, CardText[] Revisions,
-    CharacterInstance[] Instances, InitialRelation[] Relations);
+    CharacterInstance[] Instances, InitialRelation[] Relations, Look[] Looks, ProfileFragment[] Fragments, Disclosure[] Disclosures, Receiver[] Receivers);
 
 public sealed class People(Profile profile)
 {
@@ -27,16 +32,21 @@ public sealed class People(Profile profile)
         var user = db.Settings.Find(UserKey) is { } row
             ? JsonSerializer.Deserialize<UserProfile>(row.Value)! : new UserProfile("我", "");
         var instances = db.Instances.AsNoTracking().Where(i => !identityOnly || i.CardRevisionId == null).ToArray();
-        if (identityOnly) return new(Revision(db), user, [], [], instances, []);
+        if (identityOnly) return new(Revision(db), user, [], [], instances, [], Visuals.Read(db,true), [], [], []);
         var revisions = db.CardRevisions.AsNoTracking().Where(r =>
             !db.CardRevisions.Any(n => n.CardId == r.CardId && n.Number > r.Number)
             || db.Instances.Any(i => i.CardRevisionId == r.Id))
             .OrderByDescending(r => r.Number)
             .Select(r => new CardText(r.Id, r.CardId, r.Number, r.Name,
-                db.ProfileFragments.Where(f => f.RevisionId == r.Id && f.Section == "basic")
-                    .Select(f => f.Text).FirstOrDefault() ?? "", r.SourceRevisionId)).ToArray();
+                db.ProfileFragments.Where(f => f.RevisionId == r.Id && f.Position == 0)
+                    .Select(f => f.Text).FirstOrDefault() ?? "", r.SourceRevisionId,r.Level)).ToArray();
+        var keys=revisions.Select(r=>r.Id).ToArray();
+        var fragments=db.ProfileFragments.AsNoTracking().Where(f=>keys.Contains(f.RevisionId)).OrderBy(f=>f.Position).ToArray();
+        var receivers=db.Providers.AsNoTracking().AsEnumerable()
+            .Select(p=>new Receiver(p.Id,p.Revision,ModelCatalog.Decode(p).Name)).ToArray();
         return new(Revision(db), user, db.CharacterCards.AsNoTracking().ToArray(), revisions,
-            instances, db.InitialRelations.AsNoTracking().ToArray());
+            instances, db.InitialRelations.AsNoTracking().ToArray(), Visuals.Read(db,false),fragments,
+            CharacterProfiles.Active(db).ToArray(),receivers);
     }
 
     public Guid Apply(PersonCommand command)
@@ -69,11 +79,13 @@ public sealed class People(Profile profile)
 
     static Guid WriteRevision(Store db, Guid cardId, PersonCommand cmd, CardRevision? source, int number)
     {
-        var revision = new CardRevision(Guid.NewGuid(), cardId, number, Name(cmd.Name), source?.Id);
-        var original = source == null ? null : db.ProfileFragments.Single(f => f.RevisionId == source.Id && f.Section == "basic");
+        var hasIdea=cmd.Outfit?.Portrait!=null || cmd.Outfit?.Avatar!=null || !string.IsNullOrWhiteSpace(cmd.Text)
+            || cmd.Archive?.Fragments?.Any(f=>!string.IsNullOrWhiteSpace(f?.Text))==true;
+        var name=cmd.Action=="prototype" && string.IsNullOrWhiteSpace(cmd.Name) && hasIdea?"未命名角色":Name(cmd.Name);
+        var revision = new CardRevision(Guid.NewGuid(),cardId,number,name,source?.Id)
+            {Level=cmd.Archive?.Level??source?.Level??"normal"};
         db.CardRevisions.Add(revision);
-        db.ProfileFragments.Add(new(Guid.NewGuid(), revision.Id, "basic", Text(cmd.Text ?? original?.Text),
-            "unclassified", true, original?.Id));
+        CharacterProfiles.Save(db,revision,cmd,source);
         return cardId;
     }
 
@@ -83,6 +95,7 @@ public sealed class People(Profile profile)
         {
             var prototype = new CharacterCard(Guid.NewGuid(), null, null);
             db.CharacterCards.Add(prototype);
+            if (cmd.Outfit!=null) Visuals.Dress(db,prototype.Id,null,null,cmd);
             return WriteRevision(db, prototype.Id, cmd, null, 1);
         }
 
@@ -96,6 +109,7 @@ public sealed class People(Profile profile)
             var world = Active(db, cmd.WorldId);
             var independent = new CharacterCard(Guid.NewGuid(), world.Id, card.PrototypeId ?? card.Id);
             db.CharacterCards.Add(independent);
+            Visuals.Copy(db,card.Id,independent.Id,"card","card");
             return WriteRevision(db, independent.Id, cmd, latest, 1);
         }
         if (card.WorldId == null) throw new CatalogError("请先建立世界版本。");
@@ -124,6 +138,7 @@ public sealed class People(Profile profile)
             null, Alias(cmd.Name), Text(cmd.Text), null, Guid.NewGuid(), Guid.NewGuid(), "agent")
             { WorldId=branch.WorldId, Purpose=branch.Purpose };
         db.Instances.Add(instance);
+        Visuals.Copy(db,card.Id,instance.Id,"card","instance");
         return instance.Id;
     }
 
@@ -139,12 +154,18 @@ public sealed class People(Profile profile)
         {
             case "prototype": case "version": case "edit": case "place": case "apply":
                 return ChangeCard(db, cmd);
+            case "look" when cmd.BranchId==null:
+                var card=Require(db.CharacterCards.Find(cmd.Id));
+                if (card.WorldId.HasValue) Active(db,card.WorldId);
+                Visuals.Dress(db,card.Id,null,card.PrototypeId,cmd);
+                return card.Id;
             case "profile":
+                if (cmd.Picture!=null) Visuals.SetPicture(db,cmd.Picture);
                 Workspace.Write(db, UserKey, JsonSerializer.Serialize(new UserProfile(Name(cmd.Name), Text(cmd.Text))));
                 foreach (var user in db.Instances.Where(i => i.CardRevisionId == null && (i.Alias == null || i.Notes == null)).ToArray())
                     db.Entry(user).CurrentValues.SetValues(user with { Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid() });
                 return cmd.OperationId;
-            case "identity": case "instance": case "relation": case "editRelation":
+            case "disclose": case "look": case "identity": case "instance": case "relation": case "editRelation":
                 break;
             default: throw new CatalogError("无法识别人物操作。");
         }
@@ -153,13 +174,24 @@ public sealed class People(Profile profile)
         var world = Active(db, branch.WorldId);
         if (cmd.BranchId != branch.Id) throw new CatalogError("实例与所选分支不匹配。");
         var next = current with { Revision=Guid.NewGuid() };
-        if (cmd.Action == "identity")
+        if (cmd.Action=="disclose")
+        {
+            CharacterProfiles.Tell(db,current,cmd);
+            next=next with {AuthorizationRevision=Guid.NewGuid()};
+        }
+        else if (cmd.Action=="look")
+        {
+            if (current.CardRevisionId==null) throw new CatalogError("用户头像请在个人资料设置。");
+            Visuals.Dress(db,null,current.Id,Require(db.CardRevisions.Find(current.CardRevisionId)).CardId,cmd);
+        }
+        else if (cmd.Action == "identity")
         {
             if (current.CardRevisionId != null || branch.Purpose != "life" ||
                 cmd.Mode is not ("local" or "remote" or "independent") || (!world.IsSpace && cmd.Mode != "local"))
                 throw new CatalogError("参与方式与分支不匹配。");
             if (cmd.Mode == "local") CheckEnvironment(db, branch, cmd.EnvironmentId);
             else if (cmd.EnvironmentId != null) throw new CatalogError("远程或独立参与者不能绑定生活环境。");
+            if (cmd.Picture!=null) Visuals.SetPicture(db,cmd.Picture,user:current.Id);
             next = next with { Alias=cmd.Name == null ? null : Name(cmd.Name),
                 Notes=cmd.Text == null ? null : Text(cmd.Text), Participation=cmd.Mode,
                 EnvironmentId=cmd.EnvironmentId, AuthorizationRevision=Guid.NewGuid() };

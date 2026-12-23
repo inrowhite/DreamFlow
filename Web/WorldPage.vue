@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, X } from '@lucide/vue'
+import ImageField from './ImageField.vue'
 import { api } from './service'
 import { legacy, type World, type Branch } from './context'
 import type { initial, WorldDraft } from './layout'
@@ -23,7 +24,7 @@ const sources=computed(()=>active.value.filter(w=>!w.isSpace))
 const currentBranch=computed(()=>props.current?.branches.find(b=>b.id===props.ui.objects[props.current!.id]?.branch))
 const form=ref<WorldDraft>()
 const dialog=ref<HTMLDialogElement>()
-const saving=ref(false)
+const saving=ref(false), uploading=ref(false)
 const failure=ref('')
 const conflict=ref(false)
 const notice=ref('')
@@ -62,6 +63,7 @@ function start(action:string,w?:World,b?:Branch) {
   }
   const initial:WorldDraft={operationId:crypto.randomUUID(),action,worldId:w?.id,revision:w?.revision,
     peopleRevision:action==='clone'||action==='copy'?w?.peopleRevision:undefined,
+    cover:action==='edit'?{id:w?.cover??null}:action==='create'?{id:null}:undefined,
     name:action==='edit'?w!.settings.name:action==='copy'?w!.settings.name.slice(0,75)+' · 副本':
       action==='clone'?b!.name.slice(0,75)+' · 副本':'',
     background:action==='edit'?w!.settings.background:'',rules:action==='edit'?w!.settings.rules:'',
@@ -79,7 +81,7 @@ function start(action:string,w?:World,b?:Branch) {
 function create() { start('create') }
 defineExpose({create})
 function dismiss(discard=false) {
-  if (saving.value) return
+  if (saving.value || uploading.value) return
   if (discard && editing.value) props.ui.worldDraft=null
   dialog.value?.close()
   form.value=undefined
@@ -115,7 +117,7 @@ async function reviewSource() {
   } finally { saving.value=false }
 }
 async function submit() {
-  if (!form.value || saving.value || conflict.value) return
+  if (!form.value || saving.value || uploading.value || conflict.value) return
   if (form.value.action==='notes') { transfer();return }
   const cmd=form.value
   saving.value=true
@@ -161,6 +163,7 @@ function kind(w:World) {
         <button v-else data-restore-world @click="start('restore',current)"><RotateCcw/>恢复世界</button>
       </div>
       <div class="world-hero" :class="{space:current.isSpace}" :style="hue(current)">
+        <img v-if="current.cover" class="cover-art" :src="'/api/images/'+current.cover" alt="世界封面"/>
         <div>{{ current.archived?'已归档 · ':'' }}{{ kind(current) }} · 设定第 {{ current.settings.number }} 版</div>
         <h2>{{ current.settings.name }}</h2>
         <span v-if="current.source">源自 {{ current.source.name }} · 第 {{ current.source.number }} 版</span>
@@ -203,6 +206,7 @@ function kind(w:World) {
         <button class="world-card" v-for="w in visible" :key="w.id" :style="hue(w)" :class="{space:w.isSpace}"
           :title="w.settings.name" @click="emit('open',w.id)">
           <span class="world-badge"><Network v-if="w.isSpace"/><Star v-else-if="w.isMain"/><Globe v-else/>{{ kind(w) }}</span>
+          <img v-if="w.cover" loading="lazy" class="cover-art" :src="'/api/images/'+w.cover+'?small=true'" alt="世界封面"/>
           <span class="world-name">{{ w.settings.name }}</span>
           <span>{{ w.branches.length }} 条分支{{ w.archived?' · 已归档':'' }}</span>
         </button>
@@ -253,6 +257,7 @@ function kind(w:World) {
               <input type="text" required data-world-name v-model="form.name" maxlength="80" placeholder="输入名称"/>
             </label>
             <template v-if="['create','edit'].includes(form.action)">
+              <ImageField v-if="form.cover" label="世界封面" v-model="form.cover.id" @busy="uploading=$event"/>
               <label>世界背景<textarea data-world-background v-model="form.background" maxlength="20000" placeholder="时代、地理、势力与历史…"/></label>
               <label>世界规则<textarea data-world-rules v-model="form.rules" maxlength="20000" placeholder="这个世界遵循哪些规则？"/></label>
             </template>
@@ -281,7 +286,7 @@ function kind(w:World) {
             <button type="button" @click="dismiss(true)">{{ editing?'放弃草稿':'取消' }}</button>
             <button v-if="editing" type="button" @click="dismiss()">稍后继续</button>
             <button v-if="conflict" type="button" data-review-source class="world-primary" @click="reviewSource">重新核对来源</button>
-            <button v-else type="submit" data-save-world class="world-primary" :disabled="form.action==='notes' && !active.length">{{ saving?'保存中…':form.action==='edit'?'保存修改':labels[form.action] }}</button>
+            <button v-else type="submit" data-save-world class="world-primary" :disabled="uploading || form.action==='notes' && !active.length">{{ saving?'保存中…':form.action==='edit'?'保存修改':labels[form.action] }}</button>
           </div>
         </fieldset>
       </form>

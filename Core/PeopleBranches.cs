@@ -8,7 +8,10 @@ internal static class PeopleBranches
         var cards = db.CharacterCards.Where(c => c.WorldId == source).ToArray();
         var mapped = cards.ToDictionary(c => c.Id, _ => Guid.NewGuid());
         foreach (var card in cards)
+        {
             db.CharacterCards.Add(card with { Id=mapped[card.Id], WorldId=target });
+            Visuals.Copy(db,card.Id,mapped[card.Id],"card","card");
+        }
         var keys = mapped.Keys.ToArray();
         var revisions = db.CardRevisions.Where(r => keys.Contains(r.CardId) &&
             (!db.CardRevisions.Any(n => n.CardId == r.CardId && n.Number > r.Number)
@@ -18,7 +21,8 @@ internal static class PeopleBranches
             db.CardRevisions.Add(r with { Id=ids[r.Id], CardId=mapped[r.CardId], SourceRevisionId=r.Id });
         var existing = ids.Keys.ToArray();
         foreach (var f in db.ProfileFragments.Where(f => existing.Contains(f.RevisionId)).ToArray())
-            db.ProfileFragments.Add(f with { Id=Guid.NewGuid(), RevisionId=ids[f.RevisionId], SourceFragmentId=f.Id });
+            db.ProfileFragments.Add(f with { Id=Guid.NewGuid(), RevisionId=ids[f.RevisionId], SourceFragmentId=f.Id,
+                LocalOnly=true, ProviderId=null, ProviderRevision=null });
         return ids;
     }
 
@@ -38,6 +42,7 @@ internal static class PeopleBranches
         var ids = originals.ToDictionary(i => i.Id, _ => Guid.NewGuid());
         foreach (var i in originals)
         {
+            Visuals.Copy(db,i.Id,ids[i.Id],"instance","instance");
             db.Instances.Add(i with
             {
                 Id=ids[i.Id], BranchId=branch.Id, WorldId=branch.WorldId, Purpose=branch.Purpose, SourceInstanceId=i.Id,
@@ -45,6 +50,16 @@ internal static class PeopleBranches
                 CardRevisionId=i.CardRevisionId is Guid r && revisions != null ? revisions[r] : i.CardRevisionId,
                 Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid(), Control=i.CardRevisionId == null ? "user" : "agent"
             });
+        }
+        var targets=revisions?.Values.ToHashSet();
+        var fragments=db.ProfileFragments.Local.Where(f=>f.SourceFragmentId.HasValue && targets?.Contains(f.RevisionId)==true)
+            .ToDictionary(f=>f.SourceFragmentId!.Value,f=>f.Id);
+        foreach(var grant in CharacterProfiles.Active(db).Where(g=>g.BranchId==origin.Id).ToArray())
+        {
+            if (!ids.TryGetValue(grant.SubjectId,out var subject) || !ids.TryGetValue(grant.ViewerId,out var viewer)) continue;
+            var fragment=grant.FragmentId;
+            if (revisions!=null && !fragments.TryGetValue(fragment,out fragment)) continue;
+            db.Disclosures.Add(grant with {Id=0,BranchId=branch.Id,SubjectId=subject,ViewerId=viewer,FragmentId=fragment});
         }
         foreach (var rel in db.InitialRelations.Where(r => r.BranchId == origin.Id).ToArray())
             db.InitialRelations.Add(rel with { Id=Guid.NewGuid(), BranchId=branch.Id, FromId=ids[rel.FromId],

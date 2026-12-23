@@ -67,3 +67,15 @@ test('复制草稿保留来源版本，旧草稿不得自动绑定当前人物�
   assert.deepEqual(normalize(state).state.worldDraft,state.worldDraft)
   assert.equal(normalize({...state,worldDraft:{...draft,peopleRevision:'invalid'}}).state.worldDraft,null)
 })
+
+test('世界封面草稿仅接受资源标识，兼容主动移除',()=>{
+  const state=initial()
+  const draft={operationId:crypto.randomUUID(),action:'edit',name:'示例',background:'',rules:'',
+    isSpace:false,isMain:false,purpose:'life',sources:[],includeBranches:false}
+  for(const id of [crypto.randomUUID(),null]) {
+    state.worldDraft={...draft,cover:{id}}
+    assert.deepEqual(normalize(state).state.worldDraft,state.worldDraft)
+  }
+  state.worldDraft={...draft,cover:{id:'data:image/png;base64,AAAA'}}
+  assert.equal(normalize(state).state.worldDraft,null)
+})

@@ -30,6 +30,12 @@ public sealed class Store(string file) : DbContext
     public DbSet<ConversationMember> ConversationMembers => Set<ConversationMember>();
     public DbSet<PersonOperation> PersonOperations => Set<PersonOperation>();
 
+    public DbSet<Disclosure> Disclosures => Set<Disclosure>();
+    public DbSet<Asset> Assets => Set<Asset>();
+    public DbSet<ImageSize> ImageSizes => Set<ImageSize>();
+    public DbSet<Visual> Visuals => Set<Visual>();
+    public DbSet<AlbumItem> AlbumItems => Set<AlbumItem>();
+
     protected override void OnConfiguring(DbContextOptionsBuilder options) =>
         options.UseSqlite(new SqliteConnectionStringBuilder
         {
@@ -44,6 +50,8 @@ public sealed class Store(string file) : DbContext
     {
         WorldSchema.Configure(model);
         PeopleSchema.Configure(model);
+        VisualSchema.Configure(model);
+        ArchiveSchema.Configure(model);
         model.Entity<Message>().HasKey(x => new { x.Conversation, x.Sequence });
         model.Entity<Message>().HasIndex(x => x.RequestId).IsUnique();
         model.Entity<SourceLink>().HasKey(x => new { x.Target, x.SourceVersion });

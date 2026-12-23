@@ -219,6 +219,7 @@ sealed class Shell : Form
             document.querySelectorAll('.tabs .selected')[0].innerText.includes('角色')
             """, "workspace restart");
         await Expect("document.querySelector('[data-card]')?.innerText.includes('沈清霜')", "roster restart");
+        await Expect("document.querySelector('[data-card] img')?.naturalWidth>0","portrait restart");
         await Expect("document.querySelector('[data-recovery] textarea')?.value.endsWith('未确认') && !document.querySelector('aside textarea').value.endsWith('未确认')", "shutdown copy isolated");
         await Expect("!!document.querySelector('.tabs button[title=听雨阁]') && !!document.querySelector('.tabs button[title=九州夜话]')",
             "object tabs after restart");

@@ -10,7 +10,7 @@ static class SchemaChecks
     const string Tables = """
         ('Worlds','WorldRevisions','Branches','LifeEnvironments','WorldOperations',
          'CharacterCards','CardRevisions','ProfileFragments','Instances','InitialRelations',
-         'ConversationScopes','ConversationMembers','PersonOperations')
+         'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures')
         """;
 
     static IEnumerable<string> Read(SqliteConnection connection, string query)
@@ -62,9 +62,9 @@ static class SchemaChecks
         command.CommandText = model.Database.GenerateCreateScript();
         command.ExecuteNonQuery();
         var contract = Contract(expected);
-        check(contract.Count(x=>x.Contains("|CHECK("))==8,"eight model checks including instance purpose");
+        check(contract.Count(x=>x.Contains("|CHECK("))==14,"fourteen model checks including instance purpose");
         string[]? baseline = null;
-        foreach (var from in new[]{0,5,6,7})
+        foreach (var from in new[]{0,5,6,7,8,9})
         {
             var profile = new Profile(Path.Combine(parent.Root,"schema-"+from));
             if (from>0)
@@ -85,7 +85,7 @@ static class SchemaChecks
             baseline ??= schema;
             check(baseline.SequenceEqual(schema) && schema.Any(s=>s.StartsWith("trigger|Validate_Instances_INSERT|")) &&
                 Read(db,"PRAGMA integrity_check").Single()=="ok" && !Read(db,"PRAGMA foreign_key_check").Any() &&
-                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="8",$"identical SQLite schema and triggers from {from}");
+                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="10",$"identical SQLite schema and triggers from {from}");
         }
     }
 }

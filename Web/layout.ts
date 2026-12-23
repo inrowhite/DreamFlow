@@ -3,7 +3,7 @@ import { legacy } from './context.ts'
 type Draft = { text: string; scroll: number; caret: number }
 export type Tab = number|string
 export type View = {world:string;branch:string;scroll:number}
-export type WorldDraft = {operationId:string;action:string;worldId?:string;revision?:string;peopleRevision?:string;name:string;
+export type WorldDraft = {cover?:{id:string|null};operationId:string;action:string;worldId?:string;revision?:string;peopleRevision?:string;name:string;
   background:string;rules:string;isMain:boolean;isSpace:boolean;purpose:string;branchId?:string;
   sources:string[];includeBranches:boolean}
 const stable = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -37,7 +37,8 @@ export function normalize(input:unknown) {
   let repaired = false
   const f=input.worldDraft
   if (f!=null) {
-    if (object(f) && typeof f.action==='string' && ['create','copy','edit','branch','clone'].includes(f.action)
+    if (object(f) && (f.cover===undefined || object(f.cover) && (f.cover.id===null || typeof f.cover.id==='string' && stable.test(f.cover.id)))
+      && typeof f.action==='string' && ['create','copy','edit','branch','clone'].includes(f.action)
       && typeof f.operationId==='string' && stable.test(f.operationId)
       && ['worldId','revision','peopleRevision','branchId'].every(k=>f[k]===undefined || typeof f[k]==='string' && stable.test(f[k]))
       && typeof f.name==='string' && typeof f.background==='string' && typeof f.rules==='string'

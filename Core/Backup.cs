@@ -78,6 +78,15 @@ public static class Backup
             !files.Select(f => Describe(root, f)).OrderBy(x => x.Path, StringComparer.Ordinal)
                 .SequenceEqual(manifest.Files.OrderBy(x => x.Path, StringComparer.Ordinal)))
             throw new InvalidDataException("副本校验失败");
+        if (manifest.Migrations.Contains("20261223000009_Visuals"))
+        {
+            using var db=new Store(profile.Database);
+            var entries=manifest.Files.ToDictionary(e=>e.Path);
+            foreach (var asset in db.Assets.AsNoTracking())
+                if (!entries.TryGetValue(Images.Relative(asset.Hash), out var item) ||
+                    item.Length!=asset.Bytes || item.Hash!=asset.Hash)
+                    throw new InvalidDataException("原图缺失或损坏，已停止备份。");
+        }
     }
 
     public static string Create(Profile profile, Action<string>? stage = null, long? availableBytes = null)

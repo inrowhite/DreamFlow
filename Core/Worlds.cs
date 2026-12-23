@@ -9,7 +9,8 @@ public record WorldCommand(Guid OperationId, string Action, Guid? WorldId = null
     string Name = "", string Background = "", string Rules = "", bool IsMain = false, bool IsSpace = false,
     string Purpose = "", Guid? BranchId = null, Guid[]? Sources = null, bool IncludeBranches = false,
     // 旧命令缺少此字段时保持原序列化摘要，已提交的旧操作仍能重放。
-    [property:JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PeopleRevision = null);
+    [property:JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Guid? PeopleRevision = null,
+    [property:JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Picture? Cover = null);
 public record WorldResult(Guid WorldId, Guid? BranchId);
 public sealed class CopySourceChanged() : CatalogError("复制来源已变化，请重新核对来源后再确认复制。");
 public record RevisionInfo(Guid WorldId, Guid RevisionId, string Name, int Number);
@@ -17,7 +18,7 @@ public record EnvironmentInfo(Guid Id, RevisionInfo Source, Guid? SourceEnvironm
 public record BranchInfo(Guid Id, string Name, string Purpose, bool IsDefault, Guid? SourceBranchId,
     EnvironmentInfo[] Environments);
 public record WorldInfo(Guid Id, Guid Revision, bool IsSpace, bool IsMain, bool Archived,
-    RevisionInfo? Source, WorldRevision Settings, BranchInfo[] Branches, Guid PeopleRevision);
+    RevisionInfo? Source, WorldRevision Settings, BranchInfo[] Branches, Guid PeopleRevision, Guid? Cover);
 
 public sealed class Worlds(Profile profile)
 {
@@ -37,11 +38,12 @@ public sealed class Worlds(Profile profile)
         var current = db.WorldRevisions.AsNoTracking()
             .Where(r => !db.WorldRevisions.Any(n => n.WorldId == r.WorldId && n.Number > r.Number))
             .ToDictionary(r => r.WorldId);
+        var covers = Visuals.Latest(db).Where(v=>v.Kind=="cover").ToDictionary(v=>v.WorldId!.Value,v=>v.Avatar);
         return worlds.Select(w => new WorldInfo(w.Id, w.Revision, w.IsSpace, w.IsMain, w.Archived,
             w.SourceRevisionId is Guid source ? revisions[source] : null, current[w.Id],
             branches[w.Id].Select(b => new BranchInfo(b.Id, b.Name, b.Purpose, b.IsDefault, b.SourceBranchId,
                 environments[b.Id].Select(e => new EnvironmentInfo(e.Id, revisions[e.SourceRevisionId],
-                    e.SourceEnvironmentId)).ToArray())).ToArray(), peopleRevision)).ToArray();
+                    e.SourceEnvironmentId)).ToArray())).ToArray(), peopleRevision,covers.GetValueOrDefault(w.Id))).ToArray();
     }
 
     static string Name(string value)
@@ -178,6 +180,8 @@ public sealed class Worlds(Profile profile)
             var world = new World(Guid.NewGuid(), Guid.NewGuid(), origin?.IsSpace ?? c.IsSpace,
                 c.IsMain, false, source?.Id, DateTime.UtcNow.Ticks);
             db.Worlds.Add(world);
+            if (origin!=null) Visuals.Copy(db,origin.Id,world.Id,"world","world");
+            else if (c.Cover!=null) Visuals.SetPicture(db,c.Cover,world.Id);
             // 普通世界副本先重建仍有环境使用的旧设定，最后建立新名称的当前设定。
             var versions = new Dictionary<Guid, Guid>();
             if (origin is { IsSpace:false } && c.IncludeBranches)
@@ -214,6 +218,7 @@ public sealed class Worlds(Profile profile)
         switch (c.Action)
         {
             case "edit":
+                if (c.Cover!=null) Visuals.SetPicture(db,c.Cover,current.Id);
                 Set(db, current.Id, settings.Number + 1, c.Name, c.Background, c.Rules);
                 Update(db, current, current with { IsMain = c.IsMain });
                 break;

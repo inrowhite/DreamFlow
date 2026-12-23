@@ -6,9 +6,17 @@ namespace DreamFlow.Core;
 
 // 原型不归属世界。世界版本独立持有修订，原型只提供来源和图鉴分组。
 public record CharacterCard(Guid Id, Guid? WorldId, Guid? PrototypeId);
-public record CardRevision(Guid Id, Guid CardId, int Number, string Name, Guid? SourceRevisionId);
+public record CardRevision(Guid Id, Guid CardId, int Number, string Name, Guid? SourceRevisionId)
+{
+    public string Level { get; init; } = "normal";
+}
 public record ProfileFragment(Guid Id, Guid RevisionId, string Section, string Text,
-    string Visibility, bool LocalOnly, Guid? SourceFragmentId);
+    string Visibility, bool LocalOnly, Guid? SourceFragmentId)
+{
+    public int Position { get; init; }
+    public Guid? ProviderId { get; init; }
+    public Guid? ProviderRevision { get; init; }
+}
 
 // 仅默认用户没有人物修订。Alias 和 Notes 在用户实例上分别为昵称、简介覆盖，null 表示继承。
 public record CharacterInstance(Guid Id, Guid BranchId, Guid? CardRevisionId, Guid? EnvironmentId,

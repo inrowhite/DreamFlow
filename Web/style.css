@@ -59,7 +59,11 @@ dialog section { padding:24px }
 .page-actions .new-world:disabled { opacity:.5; cursor:wait }
 .tabs button+button { padding:6px }
 .body { display:flex; min-height:0; min-width:0; position:relative }
-main { flex:1 }
+main { flex:1;scrollbar-color:#514c69 #151621 }
+main:has(.dossier)>.heading h1 {font-size:18px;margin:10px 0}
+main:has(.dossier)>.heading {border:none;padding-top:6px}
+main:has(.dossier) .tools {margin:6px 0 12px}
+main dialog {scrollbar-color:#514c69 #151621}
 aside { position:relative; display:flex; flex-direction:column; background:#1d212c; padding:12px 20px; border-left:1px solid #343948; max-width:50% }
 .grip { position:absolute; left:-4px; top:0; height:100%; width:8px; cursor:ew-resize; touch-action:none }
 .grip:focus-visible,.grip:hover { background:#a78bfa66 }

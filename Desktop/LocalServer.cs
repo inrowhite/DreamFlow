@@ -77,6 +77,28 @@ sealed class LocalServer : IDisposable
         app.MapGet("/api/people", () => people.Read());
         app.MapGet("/api/identity", () => people.Read(true));
         app.MapPost("/api/people", (PersonCommand command) => new { id = people.Apply(command) });
+        app.MapPost("/api/people/preview", (KnowledgeRequest input) => CharacterProfiles.Preview(profile,input));
+        app.MapPost("/api/people/review", (KnowledgeRequest input) => CharacterProfiles.Review(profile,input));
+        var images = new Images(profile);
+        app.MapPost("/api/images", async (HttpContext context) =>
+        {
+            var limit=context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
+            if (limit is { IsReadOnly:false }) limit.MaxRequestBodySize=Images.Limit;
+            if (context.Request.ContentLength is > Images.Limit) throw new CatalogError("单张图片不能超过 30 MB。");
+            var asset=await images.Import(context.Request.Body,context.RequestAborted);
+            return new { asset.Id };
+        });
+        app.MapGet("/api/images/{id:guid}", async (Guid id,bool? small,CancellationToken token) =>
+        {
+            var result=await images.Read(id,small==true,token);
+            return Results.Bytes(result.Bytes,result.Type);
+        });
+        app.MapGet("/api/images/unused", images.Review);
+        app.MapPost("/api/images/unused/{id:guid}/remove", (Guid id) =>
+        {
+            images.RemoveUnused(id);
+            return new { removed=true };
+        });
         var catalog = new ModelCatalog(profile, new WindowsCredentials(profile));
         BillingApi.Map(app, profile);
         var agents = new Agents(profile);
@@ -161,6 +183,11 @@ sealed class LocalServer : IDisposable
             return;
         }
         try { await next(context); }
+        catch (InvalidDataException) when (request.Path=="/api/backup" && !context.Response.HasStarted)
+        {
+            context.Response.StatusCode=409;
+            await context.Response.WriteAsJsonAsync(new { error="备份校验失败，请检查原图和数据库完整性。原资料已保留。" });
+        }
         catch (CopySourceChanged error) when (!context.Response.HasStarted)
         {
             context.Response.StatusCode = 409;

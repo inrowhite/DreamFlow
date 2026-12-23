@@ -21,6 +21,20 @@ static class WorldSmoke
               typeWorld=(s,v)=>{const f=el(s);f.value=v;f.dispatchEvent(new Event('input'));f.dispatchEvent(new Event('change'))},
               saveWorld=()=>tap('[data-save-world]'), listWorlds=()=>tap('nav button'),
               worldName=n=>typeWorld('[data-world-name]',n);
+            const addArt=(mode,idx=0,type='image/png')=>{
+              const canvas=document.createElement('canvas');canvas.width=540;canvas.height=720
+              const ctx=canvas.getContext('2d'),g=ctx.createLinearGradient(0,0,0,720)
+              g.addColorStop(0,type==='image/png'?'#414979':'#773a6a');g.addColorStop(.62,'#f8bee0');g.addColorStop(1,'#3c3b69')
+              ctx.fillStyle=g;ctx.fillRect(0,0,540,720);ctx.fillStyle='#fff1dc';ctx.beginPath();ctx.arc(320,245,110,0,Math.PI*2);ctx.fill()
+              for(let n=0;n<5;n++){ctx.fillStyle='rgba(24,24,68,.42)';ctx.beginPath();ctx.moveTo(0,720)
+                for(let x=0;x<=540;x++)ctx.lineTo(x,390+n*65+62*Math.sin(x/95+n*2)+8*Math.cos(x/12));ctx.lineTo(540,720);ctx.fill()}
+              const field=document.querySelectorAll('dialog[open] .image-field')[idx]
+              canvas.toBlob(blob=>{const transfer=new DataTransfer();transfer.items.add(new File([blob],'sample.bin',{type}))
+                if(mode==='pick'){const input=field.querySelector('input');input.files=transfer.files;input.dispatchEvent(new Event('change'))}
+                else if(mode==='drop')field.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer}))
+                else field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer}))
+              },type)
+            };
             tap('aside .heading button');listWorlds()
             """);
         await expect("!!el('[data-old-notes]') && !!el('.world-empty')","empty library with legacy notes");
@@ -34,6 +48,8 @@ static class WorldSmoke
         await expect("!!el('.world-feedback button') && !el('.world-card')","postponed world is only a draft");
         await Js("tap('.world-feedback button')");
         await expect("el('[data-world-name]')?.value==='九州仙途'","restore unfinished world");
+        await Js("addArt('pick')");
+        await expect("el('.world-dialog .image-field img')?.naturalWidth>0","binary picker preview");
         await Capture("edit");
         await Js("""
             const beforeSave=window.fetch;
@@ -47,6 +63,7 @@ static class WorldSmoke
             "lost world response retains form");
         await Js("window.fetch=beforeSave;saveWorld()");
         await expect("el('.world-hero h2')?.innerText==='九州仙途' && !el('[data-branch]')","save branchless world");
+        await expect("el('.world-hero .cover-art')?.naturalWidth===540","world original loaded");
         await Js("tap('[data-edit-world]')");
         await Js("typeWorld('[data-world-rules]','山门在晨钟响起时开启。');saveWorld()");
         await expect("el('.world-hero')?.innerText.includes('第 2 版')","edit creates a revision");
