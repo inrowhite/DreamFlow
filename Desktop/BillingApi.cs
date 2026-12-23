@@ -63,7 +63,7 @@ static class BillingApi
         app.MapPost("/api/billing/reconcile", (Reconcile update) =>
         {
             if (update.Usage == null) throw new CatalogError("请填写核对后的用量。");
-            ledger.Finish(update.Id, "结果不明", update.Usage);
+            ledger.Reconcile(update.Id,update.Usage);
             return ledger.Report();
         });
     }

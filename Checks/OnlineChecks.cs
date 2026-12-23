@@ -42,6 +42,17 @@ static class OnlineChecks
             if (Mode=="redirect") return new(HttpStatusCode.Redirect){Content=new StringContent(secret)};
             if (Mode=="transport") throw new HttpRequestException(HttpRequestError.ConnectionError,secret);
             if (Mode=="timeout") throw new OperationCanceledException();
+            if (Mode=="broken-after-usage")
+            {
+                var reply=new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("""
+                    data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}
+
+                    data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":3}}
+
+                    """)};
+                reply.Headers.Add("x-request-id","trace-001");
+                return reply;
+            }
             if (Large)
             {
                 var line="data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}],\"padding\":\""+new string('x',1100)+"\"}\n\n";
@@ -144,6 +155,19 @@ static class OnlineChecks
         check(wire.RequestsValid && wire.Count==6,"two offline protocols, six requests");
         check(demo.Capture().Entries.Length==0 && live.Capture().Entries.Length==6,"separate online ledger");
         Reject(()=>live.Merge(demo.Capture()),"no cross-ledger restore");
+        var older=new Profile(Path.Combine(parent.Root,"online-older"));
+        Store.Initialize(older);
+        var restored=new Billing(older,online:true);
+        var history=live.Capture();
+        restored.Merge(history);
+        restored.Merge(history);
+        restored.Recover();
+        restored.Recover();
+        using (var db=new Store(older.Database))
+            check(restored.Capture().Incomplete && !new Billing(older).Capture().Incomplete &&
+                restored.Capture().Entries.OrderBy(c=>c.Id).SequenceEqual(history.Entries.OrderBy(c=>c.Id)) &&
+                history.Entries.All(c=>db.Settings.Find(Billing.Unpaired(c.Details.Origin!.OperationId))!=null) &&
+                !db.ModelCalls.Any() && wire.Count==6,"offline online-ledger merge preserves charges and blocks unpaired operations");
         var provider=catalog.List().Single(x=>x.Spec.Address==wire.Address);
         TrialPreview Next()=>gateway.Preview(new(Guid.Empty,"actor",new(provider.Id,"deepseek-flash"),"test","",
             wire.Mode=="chat"?"ok":"plain",false,gateway.Read().Turn!.Id));
@@ -158,8 +182,8 @@ static class OnlineChecks
         foreach(bool enabled in new[]{false,true})
         {
             var address=ProviderDirectory.Presets.Single(p=>p.Code==code).Address;
-            using var req=OnlineCompletions.Create(chat with {Address=address,Target=new(provider.Id,name),
-                Input=chat.Input with {Thinking=enabled}});
+            using var req=OnlineCompletions.Create(chat.Transport() with {Address=address,Target=new(provider.Id,name),
+                Thinking=enabled});
             var payload=JsonSerializer.Deserialize<JsonElement>(await req.Content!.ReadAsStringAsync());
             var value=payload.TryGetProperty("thinking",out var toggle)?toggle.GetProperty("type").GetString():
                 payload.TryGetProperty("reasoning_effort",out var effort)?effort.GetString():"";
@@ -209,6 +233,17 @@ static class OnlineChecks
         check(gateway.Read() is {Turn.State:"completed",Turn.Reply.Length:4096,BillingState:"settled"} &&
             gateway.Read().Sequence-beforeLarge<100,"SSE >4 MiB with bounded checkpoints");
         wire.Large=false;
+        wire.Mode="broken-after-usage";
+        var broken=gateway.Preview(new(Guid.Empty,"actor",new(provider.Id,model.ModelId),"test","","ok",true,gateway.Read().Turn!.Id));
+        gateway.Start(broken.Quote.Request.Id,true);
+        await gateway.WaitAsync();
+        using(var db=new Store(p.Database))
+        {
+            var call=db.ModelCalls.Single(c=>c.OnlineChargeId==broken.Quote.Request.Id);
+            check(gateway.Read() is {Turn.State:"draft",Turn.Reply:"OK",Amount:0.00009m,BillingState:"settled"} &&
+                JsonSerializer.Deserialize<CallReceipt>(call.Receipt!)?.ProviderRequestId=="trace-001",
+                "SSE usage before incomplete end settles once with provider request id");
+        }
         wire.Mode="timeout";
         var stale=Next();
         catalog.Bind(provider.Id,provider.Revision,Guid.NewGuid());

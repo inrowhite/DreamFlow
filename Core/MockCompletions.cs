@@ -3,18 +3,22 @@ using System.Text.Json;
 
 namespace DreamFlow.Core;
 
-public record Completion(string Text, Meter? Usage, bool Done, bool Incomplete=false, bool Truncated=false);
+// 传输只接收已绑定的协议参数。模拟器额外使用场景、Agent 和估算输入。
+public record CompletionRequest(Target Target, Guid ProviderRevision, string Address, ChatLine[] Messages,
+    decimal Temperature, bool Json, bool Stream, bool Thinking, int Output, bool Probe,
+    string AgentId, string Scenario, int Input);
+public record Completion(string Text, Meter? Usage, bool Done, bool Incomplete=false, bool Truncated=false, string? ProviderRequestId=null);
 public interface ICompletions
 {
-    IAsyncEnumerable<Completion> Read(TrialPreview plan, CancellationToken token);
+    IAsyncEnumerable<Completion> Read(CompletionRequest plan, CancellationToken token);
 }
 
 // 故障注入只作用于内存响应。这里不持有 HttpClient、凭据或可访问的服务地址。
 public sealed class MockCompletions : ICompletions
 {
-    static string Reply(TrialPreview p)
+    static string Reply(CompletionRequest p)
     {
-        var text=p.Input.AgentId switch
+        var text=p.AgentId switch
         {
             "world" => "山中有一座听雨阁。每逢晨钟，阁前的云海就会显出一条只存在一炷香的石径。",
             "character" => "她说话很轻，遇事总先替旁人留一条退路。真正让她犹豫的，是有人愿意留下来等她。",
@@ -28,23 +32,23 @@ public sealed class MockCompletions : ICompletions
             _ => "这是一段隔离的模拟回复。你可以继续追问，或调整模板后重新预览。"
         };
         if (p.Messages.Length>2) text="接着上一轮，"+text;
-        if (p.Input.Scenario=="invalid") return p.Json?"{\"wrong\":1}":" ";
-        while (text.Length>0 && Agents.Tokens(p.Json?JsonSerializer.Serialize(new { text }):text)>p.Quote.Request.Output)
+        if (p.Scenario=="invalid") return p.Json?"{\"wrong\":1}":" ";
+        while (text.Length>0 && Agents.Tokens(p.Json?JsonSerializer.Serialize(new { text }):text)>p.Output)
             text=text[..^1];
         return p.Json?JsonSerializer.Serialize(new { text }):text;
     }
 
-    public async IAsyncEnumerable<Completion> Read(TrialPreview plan,[EnumeratorCancellation] CancellationToken token)
+    public async IAsyncEnumerable<Completion> Read(CompletionRequest plan,[EnumeratorCancellation] CancellationToken token)
     {
-        var scenario=plan.Input.Scenario;
+        var scenario=plan.Scenario;
         if (scenario=="timeout") await Task.Delay(Timeout.Infinite,token);
         if (scenario=="refuse") throw new CatalogError("模拟服务拒绝了请求。");
         if (scenario=="limit") throw new CatalogError("模拟服务限流，请稍后手动重试。");
         var text=Reply(plan);
-        var usage=scenario=="missing"?null:new { prompt_tokens=plan.Quote.Request.Input,
+        var usage=scenario=="missing"?null:new { prompt_tokens=plan.Input,
             completion_tokens=Agents.Tokens(text), prompt_tokens_details=new { cached_tokens=0 } };
         using var wire=new StringWriter();
-        if (!plan.Input.Stream)
+        if (!plan.Stream)
         {
             if (scenario=="disconnect") throw new IOException();
             wire.Write(JsonSerializer.Serialize(new { choices=new[] { new { message=new { content=text }, finish_reason="stop" } }, usage }));
@@ -68,7 +72,7 @@ public sealed class MockCompletions : ICompletions
             }
         }
         using var reader=new StringReader(wire.ToString());
-        await foreach (var part in CompletionReader.Parse(reader,plan.Input.Stream,token))
+        await foreach (var part in CompletionReader.Parse(reader,plan.Stream,token))
         {
             if (!part.Done) await Task.Delay(85,token);
             yield return part;

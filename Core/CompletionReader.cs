@@ -61,7 +61,11 @@ public static class CompletionReader
                 yield break;
             }
             var json=JsonSerializer.Deserialize<JsonElement>(data);
-            usage=Usage(json) ?? usage;
+            if (Usage(json) is {} reported)
+            {
+                usage=reported;
+                yield return new("",usage,false);
+            }
             var choices=json.GetProperty("choices");
             if (choices.GetArrayLength()==0) continue;
             if (finished || choices.GetArrayLength()!=1) throw new InvalidDataException();

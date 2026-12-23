@@ -14,6 +14,26 @@ if(args is ["--crash",var root,var stage])
     return;
 }
 
+if (args is ["--models"] or ["--schema"] or ["--executor"] or ["--a31"])
+{
+    var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
+    try
+    {
+        Store.Initialize(temporary);
+        if (args[0]=="--schema") SchemaChecks.Run(temporary,Check);
+        if (args[0]=="--executor") await ExecutorChecks.Run(temporary,Check);
+        if (args[0]=="--models")
+        {
+            BillingChecks.Run(temporary,Check);
+            await GatewayChecks.Run(temporary,Check);
+            await OnlineChecks.Run(temporary,Check);
+        }
+        if (args[0]=="--a31") await CrashChecks.Run(temporary,Check);
+    }
+    finally { Directory.Delete(temporary.Root,true); }
+    return;
+}
+
 if (args.Length == 1)
 {
     var existing = new Profile(args[0]);
@@ -81,6 +101,7 @@ try
     await DirectoryChecks.Run(profile, Check);
     BillingChecks.Run(profile, Check);
     await GatewayChecks.Run(profile, Check);
+    await ExecutorChecks.Run(profile, Check);
     await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };

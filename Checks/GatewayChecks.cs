@@ -8,7 +8,7 @@ static class GatewayChecks
     {
         public TaskCompletionSource Ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async IAsyncEnumerable<Completion> Read(TrialPreview plan,[EnumeratorCancellation] CancellationToken token)
+        public async IAsyncEnumerable<Completion> Read(CompletionRequest plan,[EnumeratorCancellation] CancellationToken token)
         {
             yield return new("部分回复",null,false);
             Ready.SetResult();

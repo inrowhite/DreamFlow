@@ -87,6 +87,12 @@ public static class CharacterProfiles
     {
         using var db=new Store(profile.Database);
         using var snapshot=db.Database.BeginTransaction();
+        return Select(db,request,excluded).Select(x=>x.Content).ToArray();
+    }
+
+    // 仅后端在同一事务中使用来源标识。知情预览和外发准备共用筛选，不共用批准。
+    internal static (Guid Id,VisibleText Content)[] Select(Store db, KnowledgeRequest request,List<ReviewItem>? excluded=null)
+    {
         var subject=db.Instances.Find(request.SubjectId);
         if (request.Revision!=People.Revision(db) || subject?.CardRevisionId==null || subject.WorldId!=request.WorldId ||
             subject.BranchId!=request.BranchId || request.Viewers is not {Length:>0} viewers ||
@@ -95,7 +101,7 @@ public static class CharacterProfiles
         var sameEnvironment=!db.Instances.Any(i=>viewers.Contains(i.Id) && i.EnvironmentId!=subject.EnvironmentId);
         var grants=Active(db).Where(d=>d.SubjectId==subject.Id).ToDictionary(d=>(d.FragmentId,d.ViewerId),d=>d.Excerpt);
         var provider=request.ProviderId is Guid key ? db.Providers.Find(key) : null;
-        var result=new List<VisibleText>();
+        var result=new List<(Guid,VisibleText)>();
         foreach (var f in db.ProfileFragments.Where(f=>f.RevisionId==subject.CardRevisionId && f.Text!="").OrderBy(f=>f.Position))
         {
             string? reason=null;
@@ -112,7 +118,7 @@ public static class CharacterProfiles
                 if (shared.Contains(text,StringComparison.Ordinal)) shared=text;
                 else if (!text.Contains(shared,StringComparison.Ordinal)) {reason="没有共同获准的完整片段";break;}
             }
-            if (reason==null) result.Add(new(f.Section,shared));
+            if (reason==null) result.Add((f.Id,new(f.Section,shared)));
             if (reason!=null || shared!=f.Text) excluded?.Add(new(f.Id,reason??"只披露了部分原文"));
         }
         return result.ToArray();

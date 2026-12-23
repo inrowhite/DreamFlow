@@ -27,7 +27,9 @@ public record Price(string Kind, string Currency, decimal Input, decimal Output,
 public record Quote(EstimateRequest Request, Guid ProviderRevision, Guid BudgetRevision, string Service,
     Price Price, decimal Estimate, bool NeedsConfirmation);
 public record Meter(int Input, int Output, int? Cached, bool Manual=false, int? Reasoning=null);
-public record Attempt(Quote Quote, DateTimeOffset Started);
+public record Attempt(Quote Quote, DateTimeOffset Started,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    CallOrigin? Origin=null);
 public record Charge(Guid Id, DateOnly Day, string Snapshot, string State, string Outcome,
     string? Usage = null, decimal? Amount = null, long? DurationMs = null)
 {
@@ -161,7 +163,9 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
     }
 
     // 只接受服务端重新计算后仍与预览一致的请求。重复标识绝不再次取得外发权。
-    public void Reserve(Quote preview, bool confirmed) => Writes.Run(profile, db =>
+    public void Reserve(Quote preview, bool confirmed) => Writes.Run(profile,db=>Reserve(db,preview,confirmed,null));
+
+    internal Charge Reserve(Store db, Quote preview, bool confirmed, CallOrigin? origin)
     {
         var request = preview.Request;
         if (db.Charges(online).Find(request.Id) != null) throw new CatalogError("该请求已记录，请刷新查看流水。");
@@ -176,9 +180,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             throw new CatalogError("在线模式仅支持手动选择真实模型。");
         if (online && request.Test!=null)
         {
-            var used=Sum(db.Charges(true).AsNoTracking().AsEnumerable().Where(c=>
-                c.Details.Quote.Request.Test!=null && c.Details.Quote.Request.Provider==request.Provider &&
-                c.Details.Quote.Price.Accounting==budget.Currency));
+            var used=TestUsage(db,request.Provider,budget.Currency);
             if (budget.TestLimit<=0 || used.Settled+used.Held+quote.Estimate>budget.TestLimit)
                 throw new CatalogError("TP-03 供应商测试额度不足，请先核对已用与预留。");
         }
@@ -189,35 +191,66 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             totals.Settled + totals.Held + quote.Estimate > limit;
         if (Exceeds(today, budget.Daily)) throw new CatalogError("每日硬预算不足，已阻止新增调用。");
         if (Exceeds(month, budget.Monthly)) throw new CatalogError("每月硬预算不足，已阻止新增调用。");
-        db.Charges(online).Add(new(request.Id, day, JsonSerializer.Serialize(new Attempt(quote, now)), "reserved", "准备中"));
-        return true;
-    });
+        return db.Charges(online).Add(new(request.Id,day,JsonSerializer.Serialize(new Attempt(quote,now,origin)),
+            "reserved","准备中")).Entity;
+    }
 
-    Charge Change(Guid id, Func<Charge,Charge> update) => Writes.Run(profile, db =>
+    // 排队期间可能跨日、预算被调整或另一任务实际用量超出估价。此处已包含本次预留。
+    internal void Recheck(Store db, Charge row)
+    {
+        var budget=Settings(db);
+        var quote=row.Details.Quote;
+        if (row.Day!=Day(Now) || quote.BudgetRevision!=budget.Revision)
+            throw new CatalogError("计费日或预算已变化，请重新预览。");
+        var (today,month)=Usage(db,row.Day);
+        if (today.Settled+today.Held>budget.Daily || month.Settled+month.Held>budget.Monthly ||
+            quote.Request.Background && (Incomplete(db) || today.Background>budget.BackgroundLimit))
+            throw new CatalogError("剩余额度已变化，请重新预览。");
+        if (online && quote.Request.Test!=null)
+        {
+            var used=TestUsage(db,quote.Request.Provider,budget.Currency);
+            if (used.Settled+used.Held>budget.TestLimit) throw new CatalogError("TP-03 额度已变化。");
+        }
+    }
+
+    static Totals TestUsage(Store db,Guid provider,string currency) =>
+        Sum(db.Charges(true).AsNoTracking().AsEnumerable().Where(c=>
+            c.Details.Quote.Request.Test!=null && c.Details.Quote.Request.Provider==provider &&
+            c.Details.Quote.Price.Accounting==currency));
+
+    Charge Change(Store db,Guid id, Func<Charge,Charge> update)
     {
         var row = db.Charges(online).Find(id) ?? throw new CatalogError("请求不存在。");
         var next = update(row);
         db.Charges(online).Entry(row).CurrentValues.SetValues(next);
         return next;
-    });
-
-    public Charge Dispatch(Guid id) => Change(id, row => row.State == "reserved"
-        ? row with { State = "sent", Outcome = "处理中" } : throw new CatalogError("不能重复发出请求。"));
-
-    public Charge Release(Guid id) => Change(id, row => row.State == "reserved"
-        ? row with { State = "released", Outcome = "发送前取消" } : throw new CatalogError("已外发，不能释放预留。"));
-
-    public Charge Reconcile(Guid id, Meter usage)
-    {
-        lock (Writes.Gate)
-        {
-            using var db=new Store(profile.Database);
-            if (db.Charges(online).Find(id)?.State!="pending") throw new CatalogError("仅可核对未结算项。");
-            return Finish(id,"结果不明",usage with { Manual=true, Reasoning=null });
-        }
     }
 
-    public Charge Finish(Guid id, string outcome, Meter? usage) => Change(id, row =>
+    // 费用演练与旧版试聊不能绕过执行器改变新任务的流水状态。
+    Charge Standalone(Guid id,Func<Store,Charge> change) => Writes.Run(profile,db=>
+    {
+        if (db.Charges(online).Find(id)?.Details.Origin!=null)
+            throw new CatalogError("模型任务需按原执行阶段处理。");
+        return change(db);
+    });
+
+    public Charge Dispatch(Guid id) => Standalone(id,db=>Dispatch(db,id));
+    internal Charge Dispatch(Store db,Guid id) => Change(db,id, row => row.State == "reserved"
+        ? row with { State = "sent", Outcome = "处理中" } : throw new CatalogError("不能重复发出请求。"));
+
+    public Charge Release(Guid id) => Standalone(id,db=>Release(db,id));
+    internal Charge Release(Store db,Guid id) => Change(db,id, row => row.State == "reserved"
+        ? row with { State = "released", Outcome = "发送前取消" } : throw new CatalogError("已外发，不能释放预留。"));
+
+    public Charge Reconcile(Guid id, Meter usage) => Writes.Run(profile, db =>
+    {
+        if (db.Charges(online).Find(id)?.State!="pending") throw new CatalogError("仅可核对未结算项。");
+        return Finish(db,id,"结果不明",usage with { Manual=true, Reasoning=null });
+    });
+
+    public Charge Finish(Guid id,string outcome,Meter? usage) => Standalone(id,db=>Finish(db,id,outcome,usage));
+
+    internal Charge Finish(Store db,Guid id, string outcome, Meter? usage) => Change(db,id, row =>
     {
         if (row.State == "settled" && usage == row.Tokens) return row;
         if (row.State is not ("sent" or "pending") || outcome is not ("成功" or "失败" or "超时" or "已取消" or "结果不明"))
@@ -232,14 +265,43 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             Amount = attempt.Quote.Price.Cost(usage.Input, usage.Output, usage.Cached) };
     });
 
-    public void Recover() => Writes.Run(profile, db =>
+    // OperationId 在两本账之间也唯一。仅为无法配对的来源保留阻止重放的键，不伪造任务或批准。
+    internal static string Unpaired(Guid operation) => $"model.unpaired.{operation:N}";
+
+    bool FlagUnpaired(Store db,Charge charge)
     {
-        foreach (var row in db.Charges(online).Where(c => c.State == "sent" || c.State == "reserved"))
-            db.Charges(online).Entry(row).CurrentValues.SetValues(row.State == "reserved"
-                ? row with { State = "released", Outcome = "未发出" }
-                : row with { State = "pending", Outcome = "结果不明" });
+        if (charge.Details.Origin is not {} origin) return false;
+        var task=db.ModelCalls.Find(origin.TaskId);
+        if (task!=null && CallStore.Matches(task,charge,online)) return false;
+        Workspace.Write(db,Unpaired(origin.OperationId),"true");
         return true;
-    });
+    }
+
+    public void Recover()
+    {
+        new CallStore(profile,this,online).Recover();
+        Writes.Run(profile, db =>
+        {
+            // 兼容早期合并后只有流水的副本。缺失任务时保留已用额度，不能把新式预留当旧式未发送。
+            var charges=db.Charges(online);
+            var detached=online
+                ? charges.Where(c=>!db.ModelCalls.Any(t=>t.OnlineChargeId==c.Id))
+                : charges.Where(c=>!db.ModelCalls.Any(t=>t.SimulationChargeId==c.Id));
+            bool review=false;
+            foreach (var row in detached.Where(c=>c.Snapshot.Contains("\"Origin\"") ||
+                c.State=="sent" || c.State=="reserved").ToArray())
+            {
+                bool orphan=FlagUnpaired(db,row);
+                if (orphan) review=true;
+                if (row.State is not ("sent" or "reserved")) continue;
+                charges.Entry(row).CurrentValues.SetValues(!orphan && row.State == "reserved"
+                    ? row with { State = "released", Outcome = "未发出" }
+                    : row with { State = "pending", Outcome = "结果不明" });
+            }
+            if (review) Workspace.Write(db,Review,"true");
+            return true;
+        });
+    }
 
     public History Capture()
     {
@@ -260,6 +322,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             Workspace.Write(db, Policy, JsonSerializer.Serialize(local.Budget));
             foreach (var item in local.Entries)
             {
+                if (FlagUnpaired(db,item)) review=true;
                 var older = db.Charges(online).Find(item.Id);
                 if (older == null) { db.Charges(online).Add(item); continue; }
                 if (older.Snapshot != item.Snapshot || older.Day != item.Day ||

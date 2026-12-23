@@ -32,6 +32,12 @@ static class CrashChecks
     {
         var p=new Profile(root);
         Store.Initialize(p);
+        new Billing(p).Recover();
+        if (stage=="multiple")
+        {
+            await Multiple(p);
+            throw new Exception("missing concurrent checkpoint");
+        }
         var ledger=new Billing(p,online:true);
         ledger.Recover();
         using var wire=new Wire(root);
@@ -54,9 +60,43 @@ static class CrashChecks
         throw new Exception("missing checkpoint");
     }
 
+    static async Task Multiple(Profile p)
+    {
+        var source=new ExecutorChecks.Controlled();
+        using var engine=new ModelCallExecutor(p,source);
+        var names=new Dictionary<string,Guid>();
+        async Task Freeze(string name,string stage)
+        {
+            var reached=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var job=engine.Submit(ExecutorChecks.Preview(engine,name),true,_=>true,update=>
+            {
+                if(update.Stage!=stage)return;
+                reached.TrySetResult();
+                Thread.Sleep(Timeout.Infinite);
+            });
+            names.Add(name,job.TaskId);
+            source[name].Resume.SetResult();
+            await reached.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        }
+        await Freeze("corrupt","received");
+        await Freeze("received","received");
+        await Freeze("billed","accounted");
+        await Freeze("completed","finished");
+        foreach (var key in new[]{"stream","no-response","queued"})
+        {
+            var job=engine.Submit(ExecutorChecks.Preview(engine,key),true,_=>true);
+            names.Add(key,job.TaskId);
+            if(key!="queued") await source[key].Ready;
+        }
+        if (names.Any(n=>source[n.Key].Count!=(n.Key=="queued"?0:1))) throw new Exception("wrong attempt count");
+        File.WriteAllText(Path.Combine(p.Root,"tasks"),System.Text.Json.JsonSerializer.Serialize(names));
+        Console.WriteLine("checkpoint");
+        Thread.Sleep(Timeout.Infinite);
+    }
+
     public static async Task Run(Profile parent,Action<bool,string> check)
     {
-        foreach(var stage in new[]{"reserved","running","partial","received","completed"})
+        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"})
         {
             var root=Path.Combine(parent.Root,"crash-"+stage);
             var p=new Profile(root);
@@ -81,9 +121,35 @@ static class CrashChecks
             await Launch(stage);
             if(stage=="partial")
             {
-                using var tail=new BinaryWriter(File.Open(Path.Combine(root,"Temp","online-trial.json.parts"),FileMode.Append));
+                using var db=new Store(p.Database);
+                var file=CallJournal.FileName(p,db.ModelCalls.Single().Id);
+                using var tail=new BinaryWriter(File.Open(file,FileMode.Append));
                 tail.Write(20);
                 tail.Write((byte)1);
+            }
+            if (stage=="multiple")
+            {
+                var names=System.Text.Json.JsonSerializer.Deserialize<Dictionary<string,Guid>>(File.ReadAllText(Path.Combine(root,"tasks")))!;
+                using var engine=new ModelCallExecutor(p,new MockCompletions());
+                CallResult Read(string key) => engine.Store.Read(names[key]);
+                check(Read("billed") is {Task.Stage:"accounted",Charge.State:"settled"} &&
+                    Read("stream").Reply=="stream-" && Read("queued").Task.Stage=="reserved","distinct durable stages at process kill");
+                File.WriteAllText(CallJournal.FileName(p,names["corrupt"]),"invalid");
+                await Launch("recover");
+                check(Read("queued") is {Charge.State:"released",Task.Sent:null} &&
+                    Read("no-response") is {Charge.State:"pending",Reply:""} &&
+                    Read("stream") is {Charge.State:"pending",Reply:"stream-"},"concurrent pre-send, sent, stream recovery");
+                check(Read("corrupt") is {Charge.State:"settled",Task.ResultState:"draft",Reply:""} &&
+                    Read("received") is {Charge.State:"settled",Task.ResultState:"candidate",Reply:"received-end"},
+                    "corrupt body isolated, saved meters still settle");
+                check(Read("billed") is {Charge.State:"settled",Task.ResultState:"candidate",Reply:"billed-end"} &&
+                    Read("completed") is {Charge.State:"settled",Task.ResultState:"candidate",Reply:"completed-end"},
+                    "recover after settlement and before client notification");
+                var snapshot=names.Keys.Select(Read).ToArray();
+                await Launch("recover");
+                check(snapshot.SequenceEqual(names.Keys.Select(Read)) && engine.Ledger.Capture().Entries.Length==7,
+                    "second process restart changes no receipt, charge or result");
+                continue;
             }
             await Launch("recover");
             var entry=new Billing(p,online:true).Capture().Entries.Single();

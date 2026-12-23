@@ -20,6 +20,7 @@ private/
 Credentials/
 Temp/trial.json*
 Temp/online-trial.json*
+Temp/model-*.parts
 backups/
 logs/
 resources/

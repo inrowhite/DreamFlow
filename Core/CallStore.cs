@@ -1,0 +1,213 @@
+using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
+
+namespace DreamFlow.Core;
+
+// 所有阶段转换均由数据库当前值决定。正文读写、信号及网络不在这些事务内。
+internal sealed class CallStore(Profile profile,Billing ledger,bool online)
+{
+    ModelCall Load(Store db,Guid task) => db.ModelCalls.Find(task) is {} row && row.OnlineChargeId.HasValue==online
+        ? row : throw new CatalogError("模型任务不存在。");
+
+    static ModelCall Update(Store db,ModelCall row,ModelCall next)
+    {
+        db.Entry(row).CurrentValues.SetValues(next);
+        return next;
+    }
+
+    internal static bool Matches(ModelCall row,Charge charge,bool online)
+    {
+        var details=charge.Details;
+        return details.Origin is {} origin && row.OnlineChargeId.HasValue==online &&
+            row.ChargeId==charge.Id && details.Quote.Request.Id==charge.Id &&
+            origin.TaskId==row.Id && origin.OperationId==row.OperationId &&
+            origin.AttemptId==row.AttemptId && origin.ResultId==row.ResultId;
+    }
+
+    Charge ChargeFor(Store db,ModelCall row)
+    {
+        var charge=db.Charges(online).Find(row.ChargeId);
+        if (charge==null || !Matches(row,charge,online))
+            throw new InvalidDataException("任务和流水不匹配。");
+        return charge;
+    }
+
+    internal (ModelCall Row,bool Created) Reserve(CallPlan plan,bool confirmed) => Writes.Run(profile,db=>
+    {
+        // 相同操作重放只返回原任务。先判断重放，再判断可能已经变化的配置。
+        if (db.Settings.Find(Billing.Unpaired(plan.OperationId))!=null)
+            throw new CatalogError("该操作的历史流水与任务未能配对，请核对后再处理。");
+        if (db.ModelCalls.SingleOrDefault(c=>c.OperationId==plan.OperationId) is {} prior)
+        {
+            if (prior.Digest!=plan.Digest || prior.OnlineChargeId.HasValue!=online)
+                throw new CatalogError("该操作已用于不同请求，请重新核对。");
+            return (prior,false);
+        }
+        if (online && !confirmed) throw new CatalogError("请先确认本次在线发送。");
+        plan.Verify(db,online);
+        var origin=new CallOrigin(plan.OperationId,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),plan.Owner,
+            online?"explicit":plan.Quote.Request.Background?"simulation-budget":confirmed?"simulation-confirmed":"simulation");
+        var charge=ledger.Reserve(db,plan.Quote,confirmed,origin);
+        var row=new ModelCall(origin.TaskId,origin.OperationId,origin.AttemptId,origin.ResultId,
+            online?charge.Id:null,online?null:charge.Id,plan.Digest,charge.Details.Started);
+        db.ModelCalls.Add(row);
+        return (row,true);
+    });
+
+    internal void Dispatch(Guid task,CallPlan plan,CancellationToken token) => Writes.Run(profile,db=>
+    {
+        var row=Load(db,task);
+        if (row.Stage!="reserved" || row.Digest!=plan.Digest) throw new CatalogError("不能重复发送。");
+        var charge=ChargeFor(db,row);
+        plan.Verify(db,online);
+        ledger.Recheck(db,charge);
+        token.ThrowIfCancellationRequested();
+        ledger.Dispatch(db,row.ChargeId);
+        return Update(db,row,row with {Stage="sent",Sent=DateTimeOffset.UtcNow});
+    });
+
+    internal ModelCall Record(Guid task,CallReceipt receipt) => Writes.Run(profile,db=>
+    {
+        var row=Load(db,task);
+        var data=JsonSerializer.Serialize(receipt);
+        if (row.Stage=="reserved")
+        {
+            ledger.Release(db,row.ChargeId);
+            return Update(db,row,row with {Stage="finished",ResultState="draft",Receipt=data,Ended=DateTimeOffset.UtcNow});
+        }
+        if (row.Stage=="sent") return Update(db,row,row with {Stage="received",Receipt=data});
+        if (row.Receipt!=data) throw new CatalogError("收件已完成，不能替换结果。");
+        return row;
+    });
+
+    internal ModelCall Account(Guid task) => Writes.Run(profile,db=>
+    {
+        var row=Load(db,task);
+        if (row.Stage!="received") return row;
+        var receipt=Decode(row)!;
+        var charge=ChargeFor(db,row);
+        if (charge.State!="settled") ledger.Finish(db,row.ChargeId,receipt.Outcome,receipt.Usage);
+        return Update(db,row,row with {Stage="accounted"});
+    });
+
+    static CallReceipt? Decode(ModelCall row) => row.Receipt==null ? null :
+        JsonSerializer.Deserialize<CallReceipt>(row.Receipt) ?? throw new JsonException();
+
+    static bool Current(Store db,Charge charge) =>
+        CallPlan.Current(db,charge.Details.Origin!.Owner,charge.Details.Quote);
+
+    internal ModelCall Complete(Guid task,CallReceipt receipt,BodyState body=BodyState.Available) => Writes.Run(profile,db=>
+    {
+        var row=Load(db,task);
+        if (row.Stage!="accounted") return row;
+        if (Decode(row)!=receipt) throw new CatalogError("收件已变化，请核对流水。");
+        string state=receipt.Outcome!="成功" || body is not (BodyState.Available or BodyState.Unavailable) ? "draft" :
+            Current(db,ChargeFor(db,row)) ? "candidate" : "stale";
+        return Update(db,row,row with {Stage="finished",ResultState=state,Ended=DateTimeOffset.UtcNow});
+    });
+
+    // 业务回调只做本地条件更新。再检查草稿等业务特有修订，提交与结果去重在同一事务。
+    internal bool Apply(Guid resultId,Func<Store,CallOwner,bool> eligible,Action<Store,CallOwner,string> write)
+    {
+        ModelCall snapshot;
+        using (var db=new Store(profile.Database))
+            snapshot=db.ModelCalls.Single(c=>c.ResultId==resultId);
+        if (snapshot.ResultState!="candidate") return false;
+        var body=Inspect(snapshot,out _);
+        if (body.State==BodyState.Unavailable) return false;
+        bool applied=Writes.Run(profile,db=>
+        {
+            var row=Load(db,snapshot.Id);
+            if (row.ResultState!="candidate" || row.Receipt!=snapshot.Receipt) return false;
+            var charge=ChargeFor(db,row);
+            var owner=charge.Details.Origin!.Owner;
+            if (owner.Purpose is CallPurpose.Trial or CallPurpose.Compatibility)
+                throw new CatalogError("试运行不能写入业务资料。");
+            bool valid=body.State==BodyState.Available && Current(db,charge) && eligible(db,owner);
+            if (valid) write(db,owner,body.Text);
+            Update(db,row,row with {ResultState=valid?"applied":"stale"});
+            return valid;
+        });
+        if (applied) CallJournal.Remove(CallJournal.FileName(profile,snapshot.Id));
+        return applied;
+    }
+
+    CallBody Inspect(ModelCall row,out CallReceipt? receipt)
+    {
+        // 已完成任务的收件异常也应逐笔隔离，不覆盖原收件或费用。
+        try { receipt=Decode(row); }
+        catch (JsonException) when (row.Stage=="finished")
+        {
+            receipt=null;
+            return new(BodyState.Corrupt);
+        }
+        if (row.ResultState=="candidate" && receipt?.Outcome!="成功") return new(BodyState.Corrupt);
+        return CallJournal.Read(CallJournal.FileName(profile,row.Id),row.Id,receipt);
+    }
+
+    internal CallResult Read(Guid task)
+    {
+        using var db=new Store(profile.Database);
+        var row=Load(db,task);
+        var body=Inspect(row,out var receipt);
+        // 查询不写库。临时占用只改变本次展示，恢复读取后仍能采纳。
+        if (row.ResultState=="candidate" && body.State!=BodyState.Available)
+            row=row with {ResultState=body.State==BodyState.Unavailable?"draft":"stale"};
+        return new(row,ChargeFor(db,row),receipt,body);
+    }
+
+    void CheckCandidate(ModelCall snapshot)
+    {
+        if (Inspect(snapshot,out _).State is BodyState.Available or BodyState.Unavailable) return;
+        Writes.Run(profile,db=>
+        {
+            var row=Load(db,snapshot.Id);
+            return row.ResultState=="candidate" && row.Receipt==snapshot.Receipt
+                ? Update(db,row,row with {ResultState="stale"}) : row;
+        });
+    }
+
+    // 仅在持有资料库独占租约、尚未开放服务的启动阶段调用。没有任何发送入口。
+    internal void Recover()
+    {
+        CallJournal.Clean(profile);
+        using var db=new Store(profile.Database);
+        var tasks=db.ModelCalls.AsNoTracking().Where(c=>(c.Stage!="finished" || c.ResultState=="candidate") &&
+            (c.OnlineChargeId!=null)==online).ToArray();
+        foreach (var row in tasks)
+        {
+            if (row.Stage=="finished")
+            {
+                CheckCandidate(row);
+                continue;
+            }
+            var hash=CallJournal.Hash("");
+            try
+            {
+                var body=Inspect(row,out var receipt);
+                if (row.Stage is "reserved" or "sent")
+                {
+                    hash=CallJournal.Hash(body.Text);
+                    receipt=new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
+                        null,null,hash);
+                    Record(row.Id,receipt);
+                }
+                Account(row.Id);
+                Complete(row.Id,receipt!,body.State);
+            }
+            catch (Exception e) when (e is InvalidDataException or JsonException or CatalogError)
+            {
+                // 单笔收件损坏，不从正文猜用量或把失败当免费，也不影响其他任务。
+                Writes.Run(profile,store=>
+                {
+                    var call=Load(store,row.Id);
+                    var charge=store.Charges(online).Find(call.ChargeId)!;
+                    if (charge.State=="sent") ledger.Finish(store,charge.Id,"结果不明",null);
+                    var receipt=new CallReceipt("结果不明","收件异常，请核对流水。",null,null,hash);
+                    return Update(store,call,call with {Stage="finished",ResultState="draft",
+                        Receipt=JsonSerializer.Serialize(receipt),Ended=DateTimeOffset.UtcNow});
+                });
+            }
+        }
+    }
+}

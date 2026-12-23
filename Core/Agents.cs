@@ -12,7 +12,11 @@ public record TrialInput(Guid Revision, string AgentId, Target? Target, string T
     string Scenario, bool Stream, Guid Previous, bool Thinking=false);
 public record ChatLine(string Role, string Content);
 public record TrialPreview(TrialInput Input, Target Target, string Address, string Reason, ChatLine[] Messages,
-    decimal Temperature, bool Json, Quote Quote, int Omitted);
+    decimal Temperature, bool Json, Quote Quote, int Omitted)
+{
+    internal CompletionRequest Transport() => new(Target,Quote.ProviderRevision,Address,[..Messages],Temperature,
+        Json,Input.Stream,Input.Thinking,Quote.Request.Output,Quote.Request.Test!=null,Input.AgentId,Input.Scenario,Quote.Request.Input);
+}
 
 public sealed class Agents(Profile profile)
 {

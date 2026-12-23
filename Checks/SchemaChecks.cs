@@ -4,13 +4,15 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using System.Text.RegularExpressions;
+using System.Text.Json;
+using SkiaSharp;
 
 static class SchemaChecks
 {
     const string Tables = """
         ('Worlds','WorldRevisions','Branches','LifeEnvironments','WorldOperations',
          'CharacterCards','CardRevisions','ProfileFragments','Instances','InitialRelations',
-         'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures')
+         'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures','ModelCalls')
         """;
 
     static IEnumerable<string> Read(SqliteConnection connection, string query)
@@ -62,9 +64,9 @@ static class SchemaChecks
         command.CommandText = model.Database.GenerateCreateScript();
         command.ExecuteNonQuery();
         var contract = Contract(expected);
-        check(contract.Count(x=>x.Contains("|CHECK("))==14,"fourteen model checks including instance purpose");
+        check(contract.Count(x=>x.Contains("|CHECK("))==16,"sixteen model checks including instance purpose and call lifecycle");
         string[]? baseline = null;
-        foreach (var from in new[]{0,5,6,7,8,9})
+        foreach (var from in new[]{0,5,6,7,8,9,10})
         {
             var profile = new Profile(Path.Combine(parent.Root,"schema-"+from));
             if (from>0)
@@ -85,7 +87,86 @@ static class SchemaChecks
             baseline ??= schema;
             check(baseline.SequenceEqual(schema) && schema.Any(s=>s.StartsWith("trigger|Validate_Instances_INSERT|")) &&
                 Read(db,"PRAGMA integrity_check").Single()=="ok" && !Read(db,"PRAGMA foreign_key_check").Any() &&
-                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="10",$"identical SQLite schema and triggers from {from}");
+                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="11",$"identical SQLite schema and triggers from {from}");
+        }
+        UpgradeCalls(parent,check);
+    }
+
+    static void UpgradeCalls(Profile parent,Action<bool,string> check)
+    {
+        var p=new Profile(Path.Combine(parent.Root,"call-upgrade"));
+        foreach(var dir in new[]{"Temp","Resources","Database","Backups"}) Directory.CreateDirectory(Path.Combine(p.Root,dir));
+        using(var old=new Store(p.Database))
+            old.GetService<IMigrator>().Migrate("20261223000010_Profiles");
+        using var image=new SKBitmap(12,12);
+        image.Erase(SKColors.SkyBlue);
+        using var data=image.Encode(SKEncodedImageFormat.Png,100);
+        var asset=new Images(p).Import(new MemoryStream(data.ToArray())).GetAwaiter().GetResult();
+        var people=new People(p);
+        var card=people.Apply(new(Guid.NewGuid(),Guid.Empty,"prototype",Name:"旧稿人物",Text:"升级前的档案"));
+        var ledger=new Billing(p);
+        Guid Seed(bool complete)
+        {
+            var id=Guid.NewGuid();
+            ledger.Reserve(ledger.Preview(new(id,Guid.Empty,"demo",32,64,false)),true);
+            ledger.Dispatch(id);
+            ledger.Finish(id,complete?"成功":"超时",complete?new(10,8,1):null);
+            return id;
+        }
+        Seed(true);
+        var lost=Seed(false);
+        var baseline=ledger.Capture().Entries.OrderBy(c=>c.Id).ToArray();
+        var trial=Path.Combine(p.Root,"Temp","trial.json");
+        var prior=new TrialTurn(lost,"actor",Guid.Empty,Agents.Demo,Guid.Empty,"试聊输入","","running","",DateTimeOffset.UtcNow,false);
+        File.WriteAllText(trial,JsonSerializer.Serialize(prior).Replace(",\"TaskId\":null",""));
+        using(var writer=new BinaryWriter(File.Create(trial+".parts")))
+        {
+            writer.Write(lost.ToByteArray());
+            var bytes=System.Text.Encoding.UTF8.GetBytes("旧版片段");
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+            writer.Write(20);
+        }
+        foreach(string step in new[]{"migration","switch"})
+        {
+            try {Store.Initialize(p,s=>{if(s==step) throw new OperationCanceledException();});throw new Exception(step);}
+            catch(OperationCanceledException)
+            {
+                using var original=new Store(p.Database);
+                check(original.Database.GetAppliedMigrations().Count()==10 &&
+                    original.Charges(false).OrderBy(c=>c.Id).ToArray().SequenceEqual(baseline),"tenth ledger intact at "+step);
+            }
+        }
+        Store.Initialize(p);
+        ledger.Recover();
+        using(var gateway=new ModelGateway(p,new MockCompletions()))
+            check(gateway.Read() is {Turn.State:"draft",Turn.Reply:"旧版片段",BillingState:"pending",Amount:null},
+                "legacy trial and broken tail after tenth upgrade");
+        using(var upgraded=new Store(p.Database))
+            check(!upgraded.ModelCalls.Any() && upgraded.Charges(false).OrderBy(c=>c.Id).ToArray().SequenceEqual(baseline) &&
+                baseline.All(c=>c.Details.Origin==null),"old ledger unchanged and no synthetic origin");
+        var backup=Backup.Create(p);
+        Backup.Verify(backup);
+        var copy=new Profile(backup);
+        check(new People(copy).Read().Revisions.Single(r=>r.CardId==card).Text=="升级前的档案" &&
+            new Images(copy).Read(asset.Id,false).GetAwaiter().GetResult().Bytes.SequenceEqual(data.ToArray()) &&
+            new Billing(copy).Capture().Entries.OrderBy(c=>c.Id).SequenceEqual(baseline) &&
+            !Directory.Exists(Path.Combine(copy.Root,"Temp")),"backup includes images profiles and charges but no recovery text");
+
+        var broken=new Profile(Path.Combine(parent.Root,"call-collision"));
+        Directory.CreateDirectory(Path.GetDirectoryName(broken.Database)!);
+        using(var old=new Store(broken.Database))
+        {
+            old.GetService<IMigrator>().Migrate("20261223000010_Profiles");
+            old.Database.ExecuteSqlRaw("CREATE TABLE ModelCalls(Legacy TEXT); INSERT INTO ModelCalls VALUES ('keep');");
+        }
+        try {Store.Initialize(broken);throw new Exception("collision");}
+        catch(SqliteException e) when(e.SqliteErrorCode==1)
+        {
+            using var original=new Store(broken.Database);
+            check(original.Database.GetAppliedMigrations().Count()==10 &&
+                original.Database.SqlQueryRaw<string>("SELECT Legacy AS Value FROM ModelCalls").Single()=="keep",
+                "SQL failure during eleventh migration preserves original");
         }
     }
 }

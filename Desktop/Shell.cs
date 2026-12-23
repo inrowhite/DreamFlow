@@ -354,8 +354,16 @@ sealed class Shell : Form
         await Expect("!!field('send')","actor preview");
         await Web.ExecuteScriptAsync("field('send').click()");
         await Expect("!!field('stop')","started actor");
+        var ledger=new Billing(profile);
+        var live=ledger.Capture().Entries.Single(c=>c.State is "reserved" or "sent");
         await Web.ExecuteScriptAsync("field('storage').click()");
-        await Task.Delay(220);
+        await LeaveWindow(false);
+        if (Visible || !tray.Visible) throw new InvalidOperationException();
+        for (int i=0;i<100 && ledger.Capture().Entries.Single(c=>c.Id==live.Id).State!="settled";i++)
+            await Task.Delay(50);
+        if (ledger.Capture().Entries.Single(c=>c.Id==live.Id).State!="settled") throw new InvalidOperationException();
+        Console.WriteLine("PASS active trial settled in tray");
+        await RestoreWindow();
         await Web.ExecuteScriptAsync("field('agents').click()");
         await Expect("field('turn')?.innerText.includes('已结算') && field('reply').innerText.includes('卯时')","trial reattach");
         if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
@@ -377,6 +385,43 @@ sealed class Shell : Form
         await Expect("document.querySelector('[data-turn]')?.innerText.includes('已结算') && document.querySelector('[data-reply]').innerText.includes('接着上一轮')","recover active stream");
         if (new Billing(profile).Capture().Entries.Length!=before+1) throw new InvalidOperationException();
         Console.WriteLine("PASS no second attempt after replacement");
+        await VerifyTrialReconnect();
+    }
+
+    async Task VerifyTrialReconnect()
+    {
+        var before=new Billing(profile).Capture().Entries.Length;
+        await Web.ExecuteScriptAsync("""
+            const trialEl=n=>document.querySelector('[data-'+n+']');
+            const q=trialEl('question');q.value='重连时的试聊';q.dispatchEvent(new Event('input'));
+            window.lostTrial=false;
+            new MutationObserver(()=>{if(!document.querySelector('[data-ready]'))window.lostTrial=true})
+              .observe(document.querySelector('.shell'),{attributes:true,attributeFilter:['data-ready']});
+            """);
+        await Web.ExecuteScriptAsync("trialEl('plan').click()");
+        await Expect("!!trialEl('send')","preview before connection loss");
+        // 只在冒烟测试中打断下一次 SignalR 长轮询，保留真实宿主、页面和模型任务。
+        var core=Web.CoreWebView2;
+        bool interrupted=false;
+        void Drop(object? _,CoreWebView2WebResourceRequestedEventArgs args)
+        {
+            if (!interrupted && args.Request.Method=="GET" && new Uri(args.Request.Uri).AbsolutePath=="/changes")
+            {
+                interrupted=true;
+                args.Response=core.Environment.CreateWebResourceResponse(null,503,"Unavailable","");
+            }
+        }
+        core.WebResourceRequested+=Drop;
+        try
+        {
+            await Web.ExecuteScriptAsync("trialEl('send').click()");
+            await Expect("window.lostTrial && !!document.querySelector('[data-ready]')","SignalR disconnect and reconnect");
+            await Expect("trialEl('turn')?.innerText.includes('重连时的试聊') && trialEl('turn').innerText.includes('已结算')",
+                "trial result after reconnect");
+            if (!interrupted || new Billing(profile).Capture().Entries.Length!=before+1) throw new InvalidOperationException();
+            Console.WriteLine("PASS one charge after SignalR reconnect");
+        }
+        finally { core.WebResourceRequested-=Drop; }
     }
 
     async Task VerifyOnline()

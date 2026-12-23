@@ -16,6 +16,8 @@ sealed class Changes : Hub { }
 sealed class LocalServer : IDisposable
 {
     readonly WebApplication app;
+    readonly ModelCallExecutor simulationCalls;
+    readonly ModelCallExecutor onlineCalls;
     readonly ModelGateway gateway;
     readonly ModelGateway online;
     sealed class SmokeResponse : HttpMessageHandler
@@ -103,9 +105,11 @@ sealed class LocalServer : IDisposable
         BillingApi.Map(app, profile);
         var agents = new Agents(profile);
         var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
-        gateway = new ModelGateway(profile, new MockCompletions(), () => hub.Clients.All.SendAsync("trial"));
+        simulationCalls=new(profile,new MockCompletions());
+        gateway = new ModelGateway(simulationCalls, () => hub.Clients.All.SendAsync("trial"));
         var vault=new WindowsCredentials(profile);
-        online=new ModelGateway(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null),
+        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null));
+        online=new ModelGateway(onlineCalls,
             ()=>verify ? Task.CompletedTask : hub.Clients.All.SendAsync("onlineTrial"));
         MapTrial("/api/online/trial",online);
         app.MapGet("/api/agents", agents.Read);
@@ -244,6 +248,8 @@ sealed class LocalServer : IDisposable
 
     public void Dispose()
     {
+        simulationCalls.Dispose();
+        onlineCalls.Dispose();
         gateway.Dispose();
         online.Dispose();
         app.StopAsync().GetAwaiter().GetResult();

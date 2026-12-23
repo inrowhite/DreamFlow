@@ -1,0 +1,202 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+
+namespace DreamFlow.Core;
+
+internal record Execution(Guid TaskId,Guid ResultId,Guid ChargeId,Task Finished);
+
+// 每本账由宿主持有一个执行器。业务层提供预览和输出契约，不参与外发、预留和结算。
+public sealed class ModelCallExecutor : IDisposable
+{
+    readonly Profile profile;
+    readonly ICompletions source;
+    readonly SemaphoreSlim slots=new(2,2);
+    readonly object sync=new();
+    readonly Dictionary<Guid,(Execution Handle,CancellationTokenSource Stop)> active=[];
+    bool closed;
+    internal Billing Ledger { get; }
+    internal CallStore Store { get; }
+    internal bool Online => source is OnlineCompletions;
+    internal Profile Profile => profile;
+    internal void ValidateConnection(CompletionRequest request)
+    {
+        if (source is OnlineCompletions live) live.Validate(request);
+    }
+
+    public ModelCallExecutor(Profile profile,ICompletions source,Func<DateTimeOffset>? clock=null)
+    {
+        this.profile=profile;
+        this.source=source;
+        Ledger=new(profile,clock,Online);
+        Store=new(profile,Ledger,Online);
+    }
+
+    internal Execution Submit(CallPlan preview,bool confirmed,Func<string,bool> valid,
+        Action<CallEvent>? observe=null,Func<Task>? notify=null)
+    {
+        var plan=preview.Freeze();
+        lock (sync)
+        {
+            if (closed) throw new CatalogError("程序正在退出。");
+            var (row,created)=Store.Reserve(plan,confirmed);
+            if (!created) return active.TryGetValue(row.Id,out var job) ? job.Handle :
+                new(row.Id,row.ResultId,row.ChargeId,Task.CompletedTask);
+            try { observe?.Invoke(new(row.Id,"reserved","")); }
+            catch
+            {
+                Store.Record(row.Id,new("失败","无法保存本机输入，未外发。",null,null,CallJournal.Hash("")));
+                throw;
+            }
+            var stop=new CancellationTokenSource();
+            var work=Task.Run(async ()=>
+            {
+                try { await Generate(row.Id,plan,stop.Token,valid,observe,notify); }
+                finally
+                {
+                    lock (sync) active.Remove(row.Id);
+                    stop.Dispose();
+                }
+            });
+            var handle=new Execution(row.Id,row.ResultId,row.ChargeId,work);
+            active.Add(row.Id,(handle,stop));
+            return handle;
+        }
+    }
+
+    internal void Stop(Guid id)
+    {
+        lock (sync) if (active.TryGetValue(id,out var job)) job.Stop.Cancel();
+    }
+
+    static (string Outcome,string Notice) Failure(Exception error,CancellationToken stop) => error switch
+    {
+        OperationCanceledException when stop.IsCancellationRequested => ("已取消","已停止，已保留输入和片段。"),
+        OperationCanceledException => ("超时","等待超时，结果不明，未自动重发。"),
+        CatalogError e => ("失败",e.Message),
+        HttpRequestException e => ("结果不明",$"HTTP 请求中断（{e.HttpRequestError}），未重发，请核对用量。"),
+        HttpIOException e => ("结果不明",$"HTTP 响应中断（{e.HttpRequestError}），未重发，请核对用量。"),
+        EndOfStreamException => ("结果不明","流式响应提前结束，未重发，请核对用量。"),
+        InvalidDataException or JsonException or KeyNotFoundException or IndexOutOfRangeException =>
+            ("结果不明","响应格式异常或不完整，未重发，请核对用量。"),
+        IOException => ("结果不明","读写中断，未重发，请核对网络、磁盘和用量。"),
+        _ => ("结果不明","生成中断，未自动重发，请核对用量。")
+    };
+
+    async Task Generate(Guid id,CallPlan plan,CancellationToken stop,Func<string,bool> valid,
+        Action<CallEvent>? observe,Func<Task>? notify)
+    {
+        var request=plan.Request;
+        var reply=new StringBuilder();
+        int saved=0;
+        long checkpoint=0;
+        Meter? usage=null;
+        string? providerId=null;
+        bool acquired=false;
+        string outcome,notice;
+        using var limit=CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var timeout=TimeSpan.FromSeconds(request.Scenario=="timeout"?2:
+            Online?Math.Clamp(request.Output/10,45,1800):45);
+
+        async Task Signal()
+        {
+            if (notify==null) return;
+            try { await notify().WaitAsync(TimeSpan.FromSeconds(1)); }
+            catch (Exception) { /* 通知失败不改变任务或费用。 */ }
+        }
+
+        void Publish(CallEvent value)
+        {
+            try { observe?.Invoke(value); }
+            catch (Exception) { /* 已有独立恢复记录。业务观察者出错不能中止发送或结算。 */ }
+        }
+
+        try
+        {
+            await slots.WaitAsync(stop);
+            acquired=true;
+            ValidateConnection(request);
+            Store.Dispatch(id,plan,stop);
+            Publish(new(id,"sent",""));
+            limit.CancelAfter(timeout);
+            bool done=false;
+            outcome="失败";
+            notice="";
+            await foreach (var part in source.Read(request,limit.Token).WithCancellation(limit.Token))
+            {
+                providerId??=part.ProviderRequestId;
+                usage=part.Usage ?? usage;
+                limit.Token.ThrowIfCancellationRequested();
+                if (Online && request.Stream) limit.CancelAfter(timeout);
+                if (part.Text.Length>CallJournal.MaxChars-reply.Length)
+                    throw new CatalogError("正文超过本机接收范围，请核对用量。");
+                reply.Append(part.Text);
+                if (part.Done)
+                {
+                    done=true;
+                    var body=reply.ToString();
+                    bool ok=!part.Incomplete && valid(body) && (Online || Agents.Tokens(body)<=request.Output);
+                    outcome=ok?"成功":"失败";
+                    notice=ok?"":part.Truncated?$"服务因长度限制停止（本次最多输出 {request.Output} Token）。请核对思考模式或调整输出上限，已保留草稿。":
+                        string.IsNullOrWhiteSpace(body)?"服务未返回可见正文，已保留草稿。":"输出未完成或格式不符，已保留草稿。";
+                    break;
+                }
+                long now=Environment.TickCount64;
+                if (saved==reply.Length || Online && checkpoint!=0 && now-checkpoint<250) continue;
+                checkpoint=now;
+                var text=reply.ToString();
+                CallJournal.Append(profile,id,text,saved);
+                saved=reply.Length;
+                Publish(new(id,"streaming",text));
+                await Signal();
+            }
+            if (!done) throw new EndOfStreamException();
+        }
+        catch (Exception e) { (outcome,notice)=Failure(e,stop); }
+        finally { if (acquired) slots.Release(); }
+
+        // 先固定收件和用量，再独立结算。后续异常不能回到外发循环，也不能把完整收件降级成未知费用。
+        var result=reply.ToString();
+        try { CallJournal.Append(profile,id,result,saved); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            outcome="失败";
+            notice="正文未能完整写入临时文件，请核对流水。";
+        }
+        var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result));
+        try
+        {
+            var row=Store.Record(id,receipt);
+            if (row.Stage=="received")
+            {
+                Publish(new(id,"received",result,receipt));
+                Store.Account(id);
+                Publish(new(id,"accounted",result,receipt));
+                row=Store.Complete(id,receipt);
+            }
+            Publish(new(id,"finished",result,receipt,row.ResultState));
+        }
+        catch (Exception e) when (e is SqliteException or DbUpdateException or IOException or CatalogError)
+        {
+            Publish(new(id,"interrupted",result,receipt with {Notice="本机收件或结算中断，请重启核对流水，勿重复发送。"}));
+            throw;
+        }
+        finally { await Signal(); }
+    }
+
+    public void Dispose()
+    {
+        Task[] pending;
+        lock (sync)
+        {
+            if (closed) return;
+            closed=true;
+            pending=active.Values.Select(j=>j.Handle.Finished).ToArray();
+            foreach (var job in active.Values) job.Stop.Cancel();
+        }
+        try { Task.WhenAll(pending).GetAwaiter().GetResult(); }
+        catch (Exception) { /* 下次启动只按持久阶段恢复。 */ }
+        slots.Dispose();
+    }
+}

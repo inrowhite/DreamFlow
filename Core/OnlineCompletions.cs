@@ -11,13 +11,12 @@ namespace DreamFlow.Core;
 public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> readKey,
     HttpMessageHandler? testHandler=null) : ICompletions
 {
-    Guid Binding(TrialPreview plan)
+    Guid Binding(CompletionRequest plan)
     {
         using var db=new Store(profile.Database);
         var row=db.Providers.Find(plan.Target.Provider);
-        if (row?.Credential is not Guid key || row.Revision!=plan.Quote.ProviderRevision ||
-            ModelCatalog.Decode(row).Address!=plan.Address || plan.Quote.Request.Provider!=plan.Target.Provider ||
-            plan.Quote.Request.Model!=plan.Target.Model)
+        if (row?.Credential is not Guid key || row.Revision!=plan.ProviderRevision ||
+            ModelCatalog.Decode(row).Address!=plan.Address)
             throw new CatalogError("供应商凭据或配置已变化，请核对后重新预览。");
         if (!Uri.TryCreate(plan.Address,UriKind.Absolute,out var uri) || uri.Scheme!="https" ||
             uri.IsLoopback || uri.UserInfo!="" || uri.Query!="" || uri.Fragment!="")
@@ -25,9 +24,9 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         return key;
     }
 
-    public void Validate(TrialPreview plan)
+    public void Validate(CompletionRequest plan)
     {
-        if (plan.Quote.Request.Test==null && plan.Input.Thinking && ThinkingMode(plan.Address,plan.Target.Model)=="default")
+        if (!plan.Probe && plan.Thinking && ThinkingMode(plan.Address,plan.Target.Model)=="default")
             throw new CatalogError("当前模型未确认思考参数，请使用服务默认设置。");
         if (string.IsNullOrWhiteSpace(readKey(Binding(plan),plan.Address)))
             throw new CatalogError("请重新设置本机 API Key。");
@@ -53,34 +52,34 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         };
     }
 
-    internal static HttpRequestMessage Create(TrialPreview plan)
+    internal static HttpRequestMessage Create(CompletionRequest plan)
     {
         var request=new HttpRequestMessage(HttpMethod.Post,plan.Address+"/chat/completions");
         var preset=ProviderDirectory.Match(plan.Address)?.Code;
         var body=new Dictionary<string,object> {
             ["model"]=plan.Target.Model,
             ["messages"]=plan.Messages,
-            ["stream"]=plan.Input.Stream,
-            [preset is "openai" or "kimi" ? "max_completion_tokens":"max_tokens"]=plan.Quote.Request.Output
+            ["stream"]=plan.Stream,
+            [preset is "openai" or "kimi" ? "max_completion_tokens":"max_tokens"]=plan.Output
         };
-        if (plan.Quote.Request.Test==null)
+        if (!plan.Probe)
         {
             var mode=ThinkingMode(plan.Address,plan.Target.Model);
             if (mode=="toggle")
-                body["thinking"]=new { type=plan.Input.Thinking?"enabled":"disabled" };
+                body["thinking"]=new { type=plan.Thinking?"enabled":"disabled" };
             if (mode is "effort" or "level")
-                body["reasoning_effort"]=plan.Input.Thinking?"high":mode=="level"?"low":"none";
+                body["reasoning_effort"]=plan.Thinking?"high":mode=="level"?"low":"none";
             if (mode=="default" || preset is "deepseek" or "gemini")
                 body["temperature"]=plan.Temperature;
         }
-        if (plan.Input.Stream) body["stream_options"]=new { include_usage=true };
+        if (plan.Stream) body["stream_options"]=new { include_usage=true };
         if (plan.Json) body["response_format"]=new { type="json_object" };
         request.Content=JsonContent.Create(body,options:JsonSerializerOptions.Web);
-        request.Headers.Accept.Add(new(plan.Input.Stream?"text/event-stream":"application/json"));
+        request.Headers.Accept.Add(new(plan.Stream?"text/event-stream":"application/json"));
         return request;
     }
 
-    public async IAsyncEnumerable<Completion> Read(TrialPreview plan,[EnumeratorCancellation] CancellationToken token)
+    public async IAsyncEnumerable<Completion> Read(CompletionRequest plan,[EnumeratorCancellation] CancellationToken token)
     {
         using var client=new HttpClient(testHandler ?? new SocketsHttpHandler {
             AllowAutoRedirect=false,UseCookies=false,ConnectTimeout=TimeSpan.FromSeconds(12),
@@ -97,17 +96,22 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
             HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity => "服务拒绝参数，请核对模型、输出上限和能力。",
             _ => "服务未接受请求，未跳转或自动重试。"
         });
+        // 供应商标识只用于对账，不能当成本地去重键。拒绝超长、非标或回显凭据的值。
+        string? requestId=null;
+        if (response.Headers.TryGetValues("x-request-id",out var values) && values.FirstOrDefault() is {Length:>0 and <=128} id
+            && id.All(c=>char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') && !id.Contains(secret,StringComparison.Ordinal))
+            requestId=id;
         using var stream=await response.Content.ReadAsStreamAsync(token);
-        using var reader=new LimitedReader(stream,plan.Input.Stream,plan.Quote.Request.Output);
+        using var reader=new LimitedReader(stream,plan.Stream,plan.Output);
         var prefix=new StringBuilder();
-        await foreach (var part in CompletionReader.Parse(reader,plan.Input.Stream,token))
+        await foreach (var part in CompletionReader.Parse(reader,plan.Stream,token))
         {
             // 不把服务回显的完整密钥写入页面、恢复副本或日志。
             prefix.Append(part.Text);
             if (prefix.ToString().Contains(secret,StringComparison.Ordinal))
                 throw new CatalogError("返回内容包含敏感信息，已停止接收。");
             if (prefix.Length>secret.Length) prefix.Remove(0,prefix.Length-secret.Length);
-            yield return part;
+            yield return part with {ProviderRequestId=requestId};
         }
     }
 

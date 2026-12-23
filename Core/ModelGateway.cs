@@ -4,7 +4,7 @@ namespace DreamFlow.Core;
 
 public record TrialTurn(Guid Id, string AgentId, Guid AgentRevision, Target Target, Guid ProviderRevision,
     string Text, string Reply, string State, string Notice, DateTimeOffset Started, bool Json,
-    Meter? Usage=null, string Outcome="成功", string? Test=null, bool? Stream=null, bool? Thinking=null);
+    Meter? Usage=null, string Outcome="成功", string? Test=null, bool? Stream=null, bool? Thinking=null, Guid? TaskId=null);
 public record TrialView(TrialTurn? Turn, ChatLine[] History, string? BillingState, decimal? Amount, string? Currency, long Sequence);
 
 public sealed class ModelGateway : IDisposable
@@ -29,70 +29,40 @@ public sealed class ModelGateway : IDisposable
     }
 
     readonly Profile profile;
-    readonly Billing ledger;
-    readonly ICompletions source;
-    readonly bool online;
-    readonly Func<Task> notify;
+    readonly ModelCallExecutor executor;
+    readonly bool ownsExecutor;
+    readonly Func<Task>? notify;
     readonly object sync=new();
     readonly List<ChatLine> history=[];
     readonly string path;
+    bool online => executor.Online;
+    Billing ledger => executor.Ledger;
     TrialPreview? preview;
+    CallPlan? pending;
     TrialTurn? turn;
-    CancellationTokenSource? stopping;
     Task work=Task.CompletedTask;
     long sequence;
     bool closed;
 
-    public ModelGateway(Profile profile, ICompletions source, Func<Task>? notify=null)
+    internal ModelGateway(Profile profile,ICompletions source,Func<Task>? notify=null)
+        : this(new ModelCallExecutor(profile,source),notify) { ownsExecutor=true; }
+
+    public ModelGateway(ModelCallExecutor executor,Func<Task>? notify=null)
     {
-        this.profile=profile;
-        this.source=source;
-        this.notify=notify ?? (()=>Task.CompletedTask);
-        online=source is OnlineCompletions;
-        ledger=new(profile,online:online);
+        profile=executor.Profile;
+        this.executor=executor;
+        this.notify=notify;
         path=Path.Combine(profile.Root,"Temp",online?"online-trial.json":"trial.json");
         foreach (var file in new[]{path+".new",path+".invalid",path+".parts"})
-            if (File.Exists(file) && File.GetLastWriteTimeUtc(file)<DateTime.UtcNow.AddHours(-24)) File.Delete(file);
+            if (File.Exists(file) && File.GetLastWriteTimeUtc(file)<DateTime.UtcNow.AddHours(-24)) CallJournal.Remove(file);
         Restore();
     }
 
-    // 单个隔离试聊。只保留最近一次恢复副本，旧轮次仅在本机内存中存在。
     internal Action<TrialTurn>? Persisted { get; init; }
 
-    // 只追加已展示的正文增量。每次外发从空文件开始，恢复时只接受同一请求的完整记录。
-    void Append(TrialTurn next)
+    void ForgetBody(TrialTurn? previous)
     {
-        int previous=turn!.Reply.Length;
-        using(var file=new FileStream(path+".parts",previous==0?FileMode.Create:FileMode.Append,FileAccess.Write,FileShare.None))
-        {
-            using var writer=new BinaryWriter(file);
-            if(previous==0) writer.Write(next.Id.ToByteArray());
-            var bytes=System.Text.Encoding.UTF8.GetBytes(next.Reply[previous..]);
-            writer.Write(bytes.Length);
-            writer.Write(bytes);
-            file.Flush(true);
-        }
-        turn=next;
-        sequence++;
-        Persisted?.Invoke(next);
-    }
-
-    string RestoreParts(TrialTurn current)
-    {
-        if(current.Reply.Length>0 || !File.Exists(path+".parts"))return current.Reply;
-        using var file=File.OpenRead(path+".parts");
-        using var reader=new BinaryReader(file);
-        if(!reader.ReadBytes(16).SequenceEqual(current.Id.ToByteArray()))return "";
-        var reply=new System.Text.StringBuilder();
-        while(file.Length-file.Position>=4)
-        {
-            var length=reader.ReadInt32();
-            if(length<=0 || length>file.Length-file.Position || length>48*1024*1024)break;
-            var text=System.Text.Encoding.UTF8.GetString(reader.ReadBytes(length));
-            if(text.Length>16*1024*1024-reply.Length)break;
-            reply.Append(text);
-        }
-        return reply.ToString();
+        if (previous?.TaskId is Guid id) CallJournal.Remove(CallJournal.FileName(profile,id));
     }
 
     void Persist(TrialTurn value)
@@ -133,9 +103,33 @@ public sealed class ModelGateway : IDisposable
             charge.Details.Quote.Request.Provider!=turn.Target.Provider ||
             charge.Details.Quote.ProviderRevision!=turn.ProviderRevision)
         { File.Delete(path); turn=null; return; }
-        if (turn.State=="received") Commit();
+        if (turn.TaskId is Guid task)
+        {
+            var origin=charge.Details.Origin;
+            if (origin?.TaskId!=task || origin.Owner.AgentId!=turn.AgentId || origin.Owner.AgentRevision!=turn.AgentRevision ||
+                origin.Owner.Purpose is not (CallPurpose.Trial or CallPurpose.Compatibility)) { turn=null; return; }
+            if (turn.State is "reserved" or "running" or "received")
+            {
+                var result=executor.Store.Read(task);
+                var receipt=result.Receipt;
+                bool complete=result.Task.ResultState=="candidate" && result.Reply.Length>0;
+                var restored=Project(turn,result.Reply,receipt,complete);
+                if (result.Body.State==BodyState.Unavailable)
+                {
+                    // 暂时不可读时保留原恢复入口，下次启动可重试读取。
+                    turn=restored with {Notice="正文副本暂时无法读取，请稍后重启应用重试，无需重新生成。"};
+                    return;
+                }
+                if (receipt?.Outcome=="成功" && result.Body.State!=BodyState.Available)
+                    restored=restored with {Notice=result.Body.Notice};
+                Persist(restored);
+            }
+            return;
+        }
+        if (charge.Details.Origin!=null) { turn=null; return; }
+        if (turn.State=="received") CommitLegacy();
         else if (turn.State is "reserved" or "running")
-            Persist(turn with { State="draft", Reply=turn.State=="running"?RestoreParts(turn):turn.Reply, Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。" });
+            Persist(turn with { State="draft", Reply=turn.State=="running" && turn.Reply.Length==0?CallJournal.Read(path+".parts",turn.Id).Text:turn.Reply, Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。" });
     }
 
     static bool Valid(TrialTurn item)
@@ -156,7 +150,7 @@ public sealed class ModelGateway : IDisposable
         Agents.Load(db).Revision==item.AgentRevision &&
         (item.Target==Agents.Demo || db.Providers.Find(item.Target.Provider)?.Revision==item.ProviderRevision);
 
-    void Commit()
+    void CommitLegacy()
     {
         if (turn is not { State:"received" } item) return;
         lock (Writes.Gate)
@@ -183,8 +177,7 @@ public sealed class ModelGateway : IDisposable
 
     void Idle()
     {
-        if (closed || stopping!=null) throw new CatalogError("试运行仍在进行，请先停止或等待完成。");
-        if (turn?.State=="received") Commit();
+        if (closed || turn?.State is "running" or "reserved" or "received") throw new CatalogError("试运行仍在进行，请先停止或等待完成。");
     }
 
     TrialPreview Build(TrialInput input, Guid id)
@@ -201,7 +194,7 @@ public sealed class ModelGateway : IDisposable
             if (turn.State=="completed") lines.AddRange([new("user",turn.Text),new("assistant",turn.Reply)]);
         }
         var plan=Agents.Build(db,input,id,[..lines],ledger,online);
-        if (source is OnlineCompletions live) live.Validate(plan);
+        executor.ValidateConnection(plan.Transport());
         return plan;
     }
 
@@ -210,132 +203,82 @@ public sealed class ModelGateway : IDisposable
         lock (sync)
         {
             Idle();
-            return preview=Build(input,Guid.NewGuid());
+            var plan=Build(input,Guid.NewGuid());
+            var owner=new CallOwner(plan.Quote.Request.Test==null?CallPurpose.Trial:CallPurpose.Compatibility,
+                input.AgentId,input.Revision,plan.Reason);
+            pending=new(Guid.NewGuid(),owner,plan.Transport(),plan.Quote);
+            preview=plan;
+            return plan;
         }
     }
+
+    TrialTurn Project(TrialTurn item,string reply,CallReceipt? receipt,bool complete) =>
+        item with {Reply=reply,State=complete?"completed":"draft",Usage=receipt?.Usage,Outcome=receipt?.Outcome??"结果不明",
+            Notice=complete?(online?"在线请求已完成。":"已完成模拟。"):
+                receipt?.Notice is {Length:>0} note?note:"结果无效或配置已变化，仅保留草稿。"};
 
     public void Start(Guid id,bool confirmed)
     {
         lock (sync)
-        lock (Writes.Gate)
         {
             Idle();
-            if (preview==null || preview.Quote.Request.Id!=id) throw new CatalogError("预览已失效，请重新预览。");
+            if (preview==null || pending==null || preview.Quote.Request.Id!=id)
+                throw new CatalogError("预览已失效，请重新预览。");
             var plan=Build(preview.Input,id);
-            if (online && !confirmed) throw new CatalogError("请先确认本次在线发送。");
             if (plan.Quote!=preview.Quote || !plan.Messages.SequenceEqual(preview.Messages))
                 throw new CatalogError("模型、费用或资料已变化，请重新预览。");
-            ledger.Reserve(plan.Quote,confirmed);
-            preview=null;
-            try
-            {
-                Persist(new(id,plan.Input.AgentId,plan.Input.Revision,plan.Target,plan.Quote.ProviderRevision,
-                    plan.Input.Text,"","reserved","",DateTimeOffset.UtcNow,plan.Json,Test:plan.Quote.Request.Test,
-                    Stream:plan.Input.Stream,Thinking:online && plan.Quote.Request.Test==null &&
-                        OnlineCompletions.ThinkingMode(plan.Address,plan.Target.Model)!="default"?plan.Input.Thinking:null));
-            }
-            catch { ledger.Release(id); throw; }
-            history.Clear();
-            if (plan.Messages.Length>2) history.AddRange(plan.Messages[1..^1]);
-            stopping=new();
-            work=Task.Run(()=>Generate(plan,stopping.Token));
-        }
-    }
-
-    async Task Signal()
-    {
-        try { await notify().WaitAsync(TimeSpan.FromSeconds(1)); }
-        catch (Exception) { /* 重连按任务标识与序号补取，不重发。 */ }
-    }
-
-    async Task Generate(TrialPreview plan,CancellationToken stop)
-    {
-        var id=plan.Quote.Request.Id;
-        bool sent=false;
-        var reply=new System.Text.StringBuilder();
-        long checkpoint=0;
-        using var limit=CancellationTokenSource.CreateLinkedTokenSource(stop);
-        var timeout=TimeSpan.FromSeconds(plan.Input.Scenario=="timeout"?2:
-            online?Math.Clamp(plan.Quote.Request.Output/10,45,1800):45);
-        limit.CancelAfter(timeout);
-        try
-        {
-            lock (sync)
-            lock (Writes.Gate)
-            {
-                stop.ThrowIfCancellationRequested();
-                using var db=new Store(profile.Database);
-                if (!Matches(db,turn!) || ledger.Settings(db).Revision!=plan.Quote.BudgetRevision)
-                    throw new CatalogError("目标或预算已变化，请重新预览。");
-                if (source is OnlineCompletions live) live.Validate(plan);
-                ledger.Dispatch(id);
-                sent=true;
-                Persist(turn! with { State="running" });
-            }
-            await Signal();
-            await foreach (var part in source.Read(plan,limit.Token).WithCancellation(limit.Token))
+            var first=new TrialTurn(id,plan.Input.AgentId,plan.Input.Revision,plan.Target,plan.Quote.ProviderRevision,
+                plan.Input.Text,"","reserved","",DateTimeOffset.UtcNow,plan.Json,Test:plan.Quote.Request.Test,
+                Stream:plan.Input.Stream,Thinking:online && plan.Quote.Request.Test==null &&
+                    OnlineCompletions.ThinkingMode(plan.Address,plan.Target.Model)!="default"?plan.Input.Thinking:null);
+            void Observe(CallEvent update)
             {
                 lock (sync)
                 {
-                    limit.Token.ThrowIfCancellationRequested();
-                    if (online && plan.Input.Stream) limit.CancelAfter(timeout);
-                    if (part.Text.Length>16*1024*1024-reply.Length)
-                        throw new CatalogError("正文超过本机接收范围，请核对用量。");
-                    reply.Append(part.Text);
-                    // 首片立即可见。流式高频片段合并写入，正常结束和取消都保存剩余内容。
-                    long now=Environment.TickCount64;
-                    if (online && !part.Done && checkpoint!=0 && now-checkpoint<250) continue;
-                    checkpoint=now;
-                    var next=turn! with { Reply=reply.ToString() };
-                    if (part.Done)
+                    if (update.Stage=="reserved")
                     {
-                        bool valid=!part.Incomplete && Valid(next) && (online || Agents.Tokens(next.Reply)<=plan.Quote.Request.Output);
-                        Persist(next with { State="received", Usage=part.Usage, Outcome=valid?"成功":"失败",
-                            Notice=valid?"":part.Truncated?$"服务因长度限制停止（本次最多输出 {plan.Quote.Request.Output} Token）。请核对思考模式或调整输出上限，已保留草稿。":
-                                string.IsNullOrWhiteSpace(next.Reply)?"服务未返回可见正文，已保留草稿。":"输出未完成或格式不符，已保留草稿。" });
-                        Commit();
+                        var previous=turn;
+                        Persist(first with { TaskId=update.TaskId });
+                        ForgetBody(previous);
                         return;
                     }
-                    if (online && plan.Input.Stream) Append(next); else Persist(next);
-                }
-                await Signal();
-            }
-            throw new IOException();
-        }
-        catch (Exception error)
-        {
-            lock (sync)
-            {
-                if (turn?.State!="received")
-                {
-                    var (outcome,notice)=error switch
+                    if (turn?.TaskId!=update.TaskId || update.Stage=="accounted") return;
+                    if (update.Stage=="interrupted")
                     {
-                        OperationCanceledException when stop.IsCancellationRequested => ("已取消","已停止，已保留输入和片段。"),
-                        OperationCanceledException => ("超时","等待超时，结果不明，未自动重发。"),
-                        CatalogError e => ("失败",e.Message),
-                        HttpRequestException e => ("结果不明",$"HTTP 请求中断（{e.HttpRequestError}），未重发，请核对用量。"),
-                        HttpIOException e => ("结果不明",$"HTTP 响应中断（{e.HttpRequestError}），未重发，请核对用量。"),
-                        EndOfStreamException => ("结果不明","流式响应提前结束，未重发，请核对用量。"),
-                        InvalidDataException or JsonException or KeyNotFoundException or IndexOutOfRangeException =>
-                            ("结果不明","响应格式异常或不完整，未重发，请核对用量。"),
-                        IOException => ("结果不明","读写中断，未重发，请核对网络、磁盘和用量。"),
-                        _ => ("结果不明","生成中断，未自动重发，请核对用量。")
-                    };
-                    if (sent) ledger.Finish(id,outcome,null); else ledger.Release(id);
-                    Persist(turn! with { State="draft", Reply=reply.ToString(), Outcome=outcome, Notice=notice });
+                        // 不替换磁盘上的恢复入口，启动时继续核对持久阶段。
+                        turn=Project(turn,update.Reply,update.Receipt,false);
+                        sequence++;
+                        return;
+                    }
+                    if (update.Stage=="finished")
+                    {
+                        var final=Project(turn,update.Reply,update.Receipt,update.ResultState=="candidate");
+                        try { Persist(final); }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            turn=final with {Notice="试聊副本保存失败，请先复制回复并核对流水。"};
+                            sequence++;
+                        }
+                        return;
+                    }
+                    // 正文增量及收件由执行器独立持久化。试聊只负责当前轮的显示。
+                    // 结算期间仍允许前端补查，避免漏掉最终通知后停在中间状态。
+                    turn=turn with {State="running",Reply=update.Reply,Usage=update.Receipt?.Usage};
+                    sequence++;
+                    Persisted?.Invoke(update.Stage=="received"?turn with {State="received"}:turn);
                 }
             }
-        }
-        finally
-        {
-            lock (sync) { stopping?.Dispose(); stopping=null; }
-            await Signal();
+            work=executor.Submit(pending,confirmed,text=>Valid(first with {Reply=text}),Observe,notify).Finished;
+            pending=null;
+            preview=null;
+            history.Clear();
+            if (plan.Messages.Length>2) history.AddRange(plan.Messages[1..^1]);
         }
     }
 
     public void Stop(Guid id)
     {
-        lock (sync) { if (turn?.Id==id) stopping?.Cancel(); }
+        lock (sync) if (turn?.Id==id && turn.TaskId is Guid task) executor.Stop(task);
     }
 
     public void Clear(Guid id)
@@ -344,6 +287,7 @@ public sealed class ModelGateway : IDisposable
         {
             Idle();
             if ((turn?.Id ?? Guid.Empty)!=id) throw new CatalogError("试聊已变化，请刷新。");
+            ForgetBody(turn);
             File.Delete(path);
             File.Delete(path+".new");
             File.Delete(path+".invalid");
@@ -351,6 +295,7 @@ public sealed class ModelGateway : IDisposable
             history.Clear();
             turn=null;
             preview=null;
+            pending=null;
             sequence++;
         }
     }
@@ -359,13 +304,12 @@ public sealed class ModelGateway : IDisposable
 
     public void Dispose()
     {
-        lock (sync) { closed=true; stopping?.Cancel(); }
-        try { work.GetAwaiter().GetResult(); }
-        catch (Exception) { /* 启动时核对持久阶段。 */ }
+        lock (sync) closed=true;
+        if (ownsExecutor) executor.Dispose();
         if (turn?.State=="completed")
         {
-            try { File.Delete(path); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { /* 重启时检查过期时间。 */ }
+            CallJournal.Remove(path);
+            ForgetBody(turn);
         }
     }
 }
