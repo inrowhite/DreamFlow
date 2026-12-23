@@ -218,7 +218,13 @@ sealed class Shell : Form
             document.querySelectorAll('select')[1].value==='life' &&
             document.querySelectorAll('.tabs .selected')[0].innerText.includes('角色')
             """, "workspace restart");
+        await Expect("document.querySelector('[data-card]')?.innerText.includes('沈清霜')", "roster restart");
         await Expect("document.querySelector('[data-recovery] textarea')?.value.endsWith('未确认') && !document.querySelector('aside textarea').value.endsWith('未确认')", "shutdown copy isolated");
+        await Expect("!!document.querySelector('.tabs button[title=听雨阁]') && !!document.querySelector('.tabs button[title=九州夜话]')",
+            "object tabs after restart");
+        await Web.ExecuteScriptAsync("document.querySelector('.tabs button[title=九州仙途]').click()");
+        await Expect("document.querySelector('.browsing')?.innerText.includes('门下日常 · 副本')",
+            "world branch after restart");
         if (Width != 930) throw new InvalidOperationException();
         await LeaveWindow(true);
     }
@@ -392,7 +398,10 @@ sealed class Shell : Form
         await Web.ExecuteScriptAsync("setLive('daily','1');setLive('monthly','2');setLive('test-limit','0.1')");
         await Web.ExecuteScriptAsync("liveField('budget-save').click()");
         await Expect("document.body.innerText.includes('已保存在线预算')","online budget saved");
+        await Expect("liveField('test-page')?.disabled===false && !!document.querySelector('[data-ready]')",
+            "online page ready after budget save");
         await Web.ExecuteScriptAsync("liveField('test-page').click()");
+        await Expect("liveField('test-page')?.getAttribute('aria-pressed')==='true'", "TP tab selected");
         await Expect("liveField('live-target')?.options.length===4 && !liveField('live-target').matches(':disabled')","select explicit target");
         await Web.ExecuteScriptAsync("liveField('live-target').selectedIndex=1;liveField('live-target').dispatchEvent(new Event('change'))");
         await Web.ExecuteScriptAsync("liveField('live-preview').click()");
@@ -479,6 +488,7 @@ sealed class Shell : Form
             await Task.Delay(50);
         }
         await Web.ExecuteScriptAsync("document.querySelector('nav button').click()");
+        await Expect("!!document.querySelector('.guide button:enabled')", "guide ready after catalog refresh");
         await Web.ExecuteScriptAsync("document.querySelector('.guide button').click()");
         await Expect("!!document.querySelector('textarea')", "guide");
         await Web.ExecuteScriptAsync("""
@@ -532,6 +542,8 @@ sealed class Shell : Form
         await Expect("!document.querySelector('textarea')?.value", "separate drafts");
         await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[1].click()");
         await Expect("document.querySelector('textarea')?.value.startsWith('测试灵感')", "reopen tab");
+        await WorldSmoke.Run(this, Web, Expect, profile);
+        await PeopleSmoke.Run(this, Web, Expect);
         foreach (var size in new[] { new Size(1366, 768), new Size(1920, 1080), new Size(930, 650) })
         {
             Size = size;

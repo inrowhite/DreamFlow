@@ -70,6 +70,13 @@ sealed class LocalServer : IDisposable
             return Results.Ok(new { removed = true });
         });
         app.MapGet("/api/workspace", () => Workspace.Read(profile));
+        var worlds = new Worlds(profile);
+        app.MapGet("/api/worlds", worlds.List);
+        app.MapPost("/api/worlds", (WorldCommand command) => worlds.Apply(command));
+        var people = new People(profile);
+        app.MapGet("/api/people", () => people.Read());
+        app.MapGet("/api/identity", () => people.Read(true));
+        app.MapPost("/api/people", (PersonCommand command) => new { id = people.Apply(command) });
         var catalog = new ModelCatalog(profile, new WindowsCredentials(profile));
         BillingApi.Map(app, profile);
         var agents = new Agents(profile);
@@ -154,6 +161,11 @@ sealed class LocalServer : IDisposable
             return;
         }
         try { await next(context); }
+        catch (CopySourceChanged error) when (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = 409;
+            await context.Response.WriteAsJsonAsync(new { error = error.Message, code = "copy_source_changed" });
+        }
         catch (CatalogError error) when (!context.Response.HasStarted)
         {
             context.Response.StatusCode = 400;

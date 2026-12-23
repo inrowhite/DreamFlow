@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 440">
+  <defs>
+    <radialGradient id="nebula" cx=".69" cy=".41" r=".68">
+      <stop stop-color="#90adfc"/><stop offset=".42" stop-color="#574ea7"/><stop offset="1" stop-color="#131733"/>
+    </radialGradient>
+    <radialGradient id="planet" cx=".24" cy=".12" r=".92">
+      <stop stop-color="#bdefff"/><stop offset=".25" stop-color="#7089ce"/><stop offset=".76" stop-color="#312765"/><stop offset="1" stop-color="#101130"/>
+    </radialGradient>
+    <pattern id="dust" width="176" height="127" patternUnits="userSpaceOnUse" fill="#fff">
+      <circle cx="17" cy="42" r=".7"/><circle cx="49" cy="80" r="1.7"/><circle cx="88" cy="15" r=".9"/>
+      <circle cx="141" cy="109" r="1.4"/><circle cx="132" cy="63" r=".8"/><circle cx="125" cy="57" r=".6"/>
+    </pattern>
+  </defs>
+  <path fill="url(#nebula)" d="M0 0H800V440H0Z"/>
+  <path fill="url(#dust)" opacity=".8" d="M0 0H800V440H0Z"/>
+  <g transform="rotate(-18 508 168)">
+    <g stroke="#cbc7ff" fill="none">
+      <ellipse cx="508" cy="168" rx="318" ry="64" opacity=".65"/>
+      <ellipse cx="508" cy="168" rx="242" ry="36" stroke-width="13" opacity=".38"/>
+      <ellipse cx="508" cy="168" rx="260" ry="41" stroke-width="2"/>
+    </g>
+    <circle cx="508" cy="168" r="92" fill="url(#planet)"/>
+    <g stroke="#e0d7ff" fill="none">
+      <path d="M266 168a242 36 0 0 0 484 0" stroke-width="13" opacity=".5"/>
+      <path d="M248 168a260 41 0 0 0 520 0" stroke-width="2"/>
+      <path d="M190 168a318 64 0 0 0 636 0"/>
+    </g>
+    <circle cx="235" cy="135" r="12" fill="url(#planet)"/>
+  </g>
+  <circle cx="289" cy="99" r="18" fill="url(#planet)"/>
+  <path fill="#27254d" stroke="#9cb0ed" stroke-width="4" d="M-30 404Q401 222 860 395V458H-30Z"/>
+</svg>

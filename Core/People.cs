@@ -1,0 +1,192 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+
+namespace DreamFlow.Core;
+
+public record UserProfile(string Nickname, string Introduction);
+public record PersonCommand(Guid OperationId, Guid Revision, string Action, Guid? Id = null, Guid? WorldId = null,
+    Guid? BranchId = null, Guid? EnvironmentId = null, string? Name = null, string? Text = null,
+    string? Mode = null, Guid? OtherId = null, Guid[]? Selected = null, Guid? RelationId = null);
+public record CardText(Guid Id, Guid CardId, int Number, string Name, string Text, Guid? SourceRevisionId);
+public record Roster(Guid Revision, UserProfile Profile, CharacterCard[] Cards, CardText[] Revisions,
+    CharacterInstance[] Instances, InitialRelation[] Relations);
+
+public sealed class People(Profile profile)
+{
+    const string UserKey = "user.profile";
+    const string RevisionKey = "people.revision";
+    internal static Guid Revision(Store db) => db.Settings.Find(RevisionKey) is { } row ? Guid.Parse(row.Value) : Guid.Empty;
+    internal static void Changed(Store db) => Workspace.Write(db, RevisionKey, Guid.NewGuid().ToString());
+
+    // 仅供本机作者管理。个人资料页不加载角色文本。模型请求不能使用此视图。
+    public Roster Read(bool identityOnly = false)
+    {
+        using var db = new Store(profile.Database);
+        using var snapshot = db.Database.BeginTransaction();
+        var user = db.Settings.Find(UserKey) is { } row
+            ? JsonSerializer.Deserialize<UserProfile>(row.Value)! : new UserProfile("我", "");
+        var instances = db.Instances.AsNoTracking().Where(i => !identityOnly || i.CardRevisionId == null).ToArray();
+        if (identityOnly) return new(Revision(db), user, [], [], instances, []);
+        var revisions = db.CardRevisions.AsNoTracking().Where(r =>
+            !db.CardRevisions.Any(n => n.CardId == r.CardId && n.Number > r.Number)
+            || db.Instances.Any(i => i.CardRevisionId == r.Id))
+            .OrderByDescending(r => r.Number)
+            .Select(r => new CardText(r.Id, r.CardId, r.Number, r.Name,
+                db.ProfileFragments.Where(f => f.RevisionId == r.Id && f.Section == "basic")
+                    .Select(f => f.Text).FirstOrDefault() ?? "", r.SourceRevisionId)).ToArray();
+        return new(Revision(db), user, db.CharacterCards.AsNoTracking().ToArray(), revisions,
+            instances, db.InitialRelations.AsNoTracking().ToArray());
+    }
+
+    public Guid Apply(PersonCommand command)
+    {
+        if (command.OperationId == Guid.Empty) throw new CatalogError("缺少操作标识。");
+        var digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(command)));
+        return Writes.Run(profile, db =>
+        {
+            if (db.PersonOperations.Find(command.OperationId) is { } prior)
+            {
+                if (prior.Digest != digest) throw new CatalogError("上次操作已提交，请刷新后核对。");
+                return prior.ResultId;
+            }
+            if (command.Revision != Revision(db)) throw new CatalogError("资料已变化，请保留输入并刷新后核对。");
+            var id = Execute(db, command);
+            Changed(db);
+            db.PersonOperations.Add(new(command.OperationId, digest, id));
+            return id;
+        });
+    }
+
+    static T Require<T>(T? value) where T:class => value ?? throw new CatalogError("资料不存在或已失效。");
+    static World Active(Store db, Guid? id) =>
+        id is Guid key && db.Worlds.Find(key) is { Archived:false } w ? w : throw new CatalogError("请选择未归档的世界。");
+    static string Name(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && name.Length <= 80 && !name.Any(char.IsControl)
+            ? name.Trim() : throw new CatalogError("名称须为 1 至 80 字。");
+    static string Text(string? text) => text?.Length > 6000 ? throw new CatalogError("资料请控制在 6000 字以内。") : text ?? "";
+    static string? Alias(string? value) => string.IsNullOrWhiteSpace(value) ? null : Name(value);
+
+    static Guid WriteRevision(Store db, Guid cardId, PersonCommand cmd, CardRevision? source, int number)
+    {
+        var revision = new CardRevision(Guid.NewGuid(), cardId, number, Name(cmd.Name), source?.Id);
+        var original = source == null ? null : db.ProfileFragments.Single(f => f.RevisionId == source.Id && f.Section == "basic");
+        db.CardRevisions.Add(revision);
+        db.ProfileFragments.Add(new(Guid.NewGuid(), revision.Id, "basic", Text(cmd.Text ?? original?.Text),
+            "unclassified", true, original?.Id));
+        return cardId;
+    }
+
+    static Guid ChangeCard(Store db, PersonCommand cmd)
+    {
+        if (cmd.Action == "prototype")
+        {
+            var prototype = new CharacterCard(Guid.NewGuid(), null, null);
+            db.CharacterCards.Add(prototype);
+            return WriteRevision(db, prototype.Id, cmd, null, 1);
+        }
+
+        var card = Require(db.CharacterCards.Find(cmd.Id));
+        if (card.WorldId.HasValue) Active(db, card.WorldId);
+        var latest = db.CardRevisions.Where(r => r.CardId == card.Id).OrderByDescending(r => r.Number).First();
+        if (cmd.Action == "edit")
+            return WriteRevision(db, card.Id, cmd, latest, latest.Number + 1);
+        if (cmd.Action == "version")
+        {
+            var world = Active(db, cmd.WorldId);
+            var independent = new CharacterCard(Guid.NewGuid(), world.Id, card.PrototypeId ?? card.Id);
+            db.CharacterCards.Add(independent);
+            return WriteRevision(db, independent.Id, cmd, latest, 1);
+        }
+        if (card.WorldId == null) throw new CatalogError("请先建立世界版本。");
+        if (cmd.Action == "apply")
+        {
+            if (cmd.OtherId != latest.Id || cmd.Selected is not { Length: > 0 } ids ||
+                ids.Distinct().Count() != ids.Length) throw new CatalogError("请重新预览并选择需要更新的实例。");
+            foreach (var id in ids)
+            {
+                var item = Require(db.Instances.Find(id));
+                if (item.CardRevisionId == null || item.CardRevisionId == latest.Id ||
+                    Require(db.CardRevisions.Find(item.CardRevisionId)).CardId != card.Id ||
+                    Require(db.Branches.Find(item.BranchId)).WorldId != card.WorldId)
+                    throw new CatalogError("实例与待应用的世界版本不匹配。");
+                db.Entry(item).CurrentValues.SetValues(item with { CardRevisionId=latest.Id,
+                    Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid() });
+            }
+            return card.Id;
+        }
+
+        var branch = Require(db.Branches.Find(cmd.BranchId));
+        if (branch.WorldId != card.WorldId) throw new CatalogError("分支与人物必须属于同一世界。");
+        if (branch.Purpose == "life") CheckEnvironment(db, branch, cmd.EnvironmentId);
+        else if (cmd.EnvironmentId != null) throw new CatalogError("创作分支不关联生活环境。");
+        var instance = new CharacterInstance(Guid.NewGuid(), branch.Id, latest.Id, cmd.EnvironmentId,
+            null, Alias(cmd.Name), Text(cmd.Text), null, Guid.NewGuid(), Guid.NewGuid(), "agent")
+            { WorldId=branch.WorldId, Purpose=branch.Purpose };
+        db.Instances.Add(instance);
+        return instance.Id;
+    }
+
+    static void CheckEnvironment(Store db, Branch branch, Guid? environment)
+    {
+        if (!environment.HasValue || db.LifeEnvironments.Find(environment)?.BranchId != branch.Id)
+            throw new CatalogError("请选择当前分支内的生活环境。");
+    }
+
+    static Guid Execute(Store db, PersonCommand cmd)
+    {
+        switch (cmd.Action)
+        {
+            case "prototype": case "version": case "edit": case "place": case "apply":
+                return ChangeCard(db, cmd);
+            case "profile":
+                Workspace.Write(db, UserKey, JsonSerializer.Serialize(new UserProfile(Name(cmd.Name), Text(cmd.Text))));
+                foreach (var user in db.Instances.Where(i => i.CardRevisionId == null && (i.Alias == null || i.Notes == null)).ToArray())
+                    db.Entry(user).CurrentValues.SetValues(user with { Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid() });
+                return cmd.OperationId;
+            case "identity": case "instance": case "relation": case "editRelation":
+                break;
+            default: throw new CatalogError("无法识别人物操作。");
+        }
+        var current = Require(db.Instances.Find(cmd.Id));
+        var branch = Require(db.Branches.Find(current.BranchId));
+        var world = Active(db, branch.WorldId);
+        if (cmd.BranchId != branch.Id) throw new CatalogError("实例与所选分支不匹配。");
+        var next = current with { Revision=Guid.NewGuid() };
+        if (cmd.Action == "identity")
+        {
+            if (current.CardRevisionId != null || branch.Purpose != "life" ||
+                cmd.Mode is not ("local" or "remote" or "independent") || (!world.IsSpace && cmd.Mode != "local"))
+                throw new CatalogError("参与方式与分支不匹配。");
+            if (cmd.Mode == "local") CheckEnvironment(db, branch, cmd.EnvironmentId);
+            else if (cmd.EnvironmentId != null) throw new CatalogError("远程或独立参与者不能绑定生活环境。");
+            next = next with { Alias=cmd.Name == null ? null : Name(cmd.Name),
+                Notes=cmd.Text == null ? null : Text(cmd.Text), Participation=cmd.Mode,
+                EnvironmentId=cmd.EnvironmentId, AuthorizationRevision=Guid.NewGuid() };
+        }
+        else if (cmd.Action == "instance")
+        {
+            if (current.CardRevisionId == null) throw new CatalogError("请在个人资料中修改本人身份。");
+            next = next with { Alias=Alias(cmd.Name), Notes=Text(cmd.Text) };
+        }
+        else
+        {
+            var other = Require(db.Instances.Find(cmd.OtherId));
+            if (other.Id == current.Id || other.BranchId != current.BranchId ||
+                cmd.Mode is not ("fact" or "attitude") || string.IsNullOrWhiteSpace(cmd.Text))
+                throw new CatalogError("请填写关系，并选择同一分支中的另一位人物。");
+            var description = Text(cmd.Text.Trim());
+            if (cmd.Action == "editRelation")
+            {
+                var link = Require(db.InitialRelations.Find(cmd.RelationId));
+                if (link.FromId != current.Id || link.ToId != other.Id || link.Kind != cmd.Mode)
+                    throw new CatalogError("关系来源已变化。");
+                db.Entry(link).Property(r => r.Description).CurrentValue = description;
+            }
+            else db.InitialRelations.Add(new(Guid.NewGuid(),branch.Id,current.Id,other.Id,cmd.Mode,description,null));
+            db.Entry(other).Property(i => i.Revision).CurrentValue = Guid.NewGuid();
+        }
+        db.Entry(current).CurrentValues.SetValues(next);
+        return current.Id;
+    }
+}

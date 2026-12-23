@@ -1,0 +1,69 @@
+.worlds { container-type:inline-size; padding-bottom:18px }
+.world-tools,.world-row,.world-search,.world-badge { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.world-tools { justify-content:space-between; margin:18px 0 }
+.world-tools h2 { margin:0 }
+.world-row { gap:4px }
+.worlds button { color:#ccc9de }
+.worlds button:hover { color:#fff }
+.filters button { border-radius:0; padding:10px 12px; border-bottom:2px solid transparent }
+.worlds button[aria-pressed=true] { color:#c6a8ff; background:#29233f }
+.filters button[aria-pressed=true] { border-color:#b393ff; background:transparent }
+.world-search { flex-wrap:nowrap; background:#191c27; padding-left:12px; border:1px solid #373c51; border-radius:8px; color:#9fa7bb }
+.world-search input { padding:9px 8px 9px 0; background:none; border:0; width:180px }
+.world-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr)); gap:18px }
+.world-card,.world-hero { position:relative; isolation:isolate; overflow:hidden; border:1px solid #424258;
+  border-radius:14px; padding:22px; display:flex; flex-direction:column; justify-content:flex-end;
+  align-items:flex-start; gap:5px; background:#252345; overflow-wrap:anywhere; text-align:left }
+.worlds .world-card { aspect-ratio:1.75; width:100%; color:#edeaf9; transition:border-color .2s }
+.world-card:hover { border-color:#c1a9ff }
+.world-hero { min-height:194px; padding:26px 32px }
+.world-card::before,.world-hero::before,.world-card::after,.world-hero::after {
+  content:''; position:absolute; inset:0; z-index:-2; background:url('./world-landscape.svg') center 57% /cover; filter:hue-rotate(var(--tint)) }
+.world-card::before,.world-hero::before { transform:scaleX(var(--mirror)) }
+.world-hero::before { background-position:center 34% }
+.space::before { background-image:url('./world-orbit.svg') }
+.world-card::after,.world-hero::after { z-index:-1; filter:none; background:linear-gradient(0deg,#090818ed,transparent 78%) }
+.world-hero::after { background:linear-gradient(75deg,#0e0d20ed,transparent) }
+.world-name,.world-hero h2 { font:600 28px/1.3 "Songti SC",SimSun,serif; margin:2px 0; color:#fff }
+.world-name { width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.world-badge { position:absolute; top:14px; right:14px; padding:5px 10px; font-size:12px; background:#14122dc9; border-radius:8px }
+.world-badge svg { height:14px;width:14px }
+.world-empty { min-height:340px; padding:14px; gap:8px }
+.world-empty img { width:min(290px,70%) }
+.guide { margin-top:16px }
+.worlds .world-primary { color:#1b1431; background:#ba9cff; font-weight:600; padding:10px 18px }
+.worlds .world-primary:hover { background:#cebbff; color:#160c31 }
+.world-detail { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(270px,1fr); gap:36px; margin-top:12px }
+.world-detail p,.world-dialog p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; line-height:1.85; color:#c2c5d3 }
+.world-detail section:first-child h2 { margin-top:24px }
+.world-detail section:first-child p { user-select:text }
+.world-detail .world-tools { margin-bottom:12px }
+.branch-item { border:1px solid #34374a; padding:14px; margin-bottom:10px; border-radius:10px; background:#1a1d29 }
+.branch-item.browsing { border-color:#8874c8; background:#241f39 }
+.branch-item p { font-size:13px; color:#acb2c6; margin:4px 0 }
+.branch-item button { padding:5px 7px; font-size:13px; color:#c8aeff }
+.branch-item .branch-title { font-size:16px; font-weight:600; padding:3px 0; color:#f3eeff; overflow-wrap:anywhere }
+.world-feedback,.world-legacy { margin:14px 0; background:#242137; padding:12px 16px; border-radius:8px; overflow-wrap:anywhere }
+.world-feedback button { display:inline-flex; color:#c8acff }
+.world-success { color:#6ce1b9; margin:10px 0 }
+.world-dialog { background:#1b1e2a; color:#eff0fa; border:1px solid #494562; border-radius:16px;
+  padding:0 24px 20px; width:min(520px,92vw); max-height:88vh; overflow:auto; box-shadow:0 20px 65px #0008 }
+.world-dialog::backdrop { background:#070913b8 }
+.world-dialog fieldset,.world-fields,.world-dialog label { min-width:0; display:flex; flex-direction:column; gap:9px; border:0; margin:0; padding:0 }
+.world-dialog fieldset { gap:15px }
+.world-dialog input,.world-dialog select,.world-dialog textarea { min-width:0; font-size:14px; padding:10px; margin:0 }
+.world-dialog select { border:1px solid #41445b; background:#131620 }
+.world-dialog textarea { min-height:82px; resize:vertical; flex:none }
+.world-dialog .world-check { flex-direction:row; align-items:center; overflow-wrap:anywhere }
+.world-dialog input[type=checkbox] { accent-color:#b69aff; width:16px; height:16px }
+.world-dialog p { margin:0; font-size:14px }
+.world-dialog [role=alert] { color:#f7bb85 }
+.world-dialog .world-end { justify-content:flex-end; padding-top:12px; border-top:1px solid #393d50 }
+.world-dialog button:disabled { opacity:.5 }
+@container (max-width:720px) {
+  .world-detail { grid-template-columns:minmax(0,1fr); gap:8px }
+  .world-tools { margin:10px 0 }
+  .filters button { padding:8px }
+  .world-grid { grid-template-columns:repeat(auto-fill,minmax(min(100%,235px),1fr)) }
+  .world-name { font-size:22px }
+}

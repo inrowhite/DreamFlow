@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { worlds } from './context'
+import WorldPage from './WorldPage.vue'
+import PeoplePage from './PeoplePage.vue'
 import { computed, ref, watch } from 'vue'
 import { workspace } from './workspace'
 import { NConfigProvider, darkTheme, NButton } from 'naive-ui'
@@ -12,18 +13,23 @@ import Agents from './Agents.vue'
 import Online from './Online.vue'
 
 const pages = [
-  ['世界', '我的世界', '还没有世界', '世界与分支管理将在后续版本开放。'],
-  ['角色', '角色图鉴', '还没有角色', '角色档案与换装将在后续版本开放。'],
+  ['世界', '我的世界', '还没有世界', '新建世界，或从已有的设定复制。'],
+  ['角色', '角色图鉴', '还没有角色', '从一个名字开始，创建角色原型。'],
   ['小说', '我的书架', '还没有作品', '章节编辑与定稿将在写作模块开放。'],
   ['聊天', '会话', '还没有会话', '私聊与群聊暂未开放。'],
   ['记忆', '记忆管理', '还没有记忆', '记录与来源审核暂未开放。'],
   ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
 ]
 const icons = [Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings]
-const { copies, discard, recordInput, ui, view, current, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
+const { copies, discard, recordInput, ui, module, view, current, worlds, catalog, refresh, listing, catalogError,
+  browse, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
+const worldPage = ref<InstanceType<typeof WorldPage>>()
+const selectedWorld = computed(()=>catalog.value.find(w=>w.id===ui.active))
+function title(id:number|string) {
+  return typeof id==='number' ? pages[id][1] : catalog.value.find(w=>w.id===id)?.settings.name ?? '世界暂不可用'
+}
 const focus = ref(false)
 const search = ref('')
-const guide = ['构建世界','创建角色','开始创作小说','创建群聊','记忆','配置 AI 模型']
 function launch(i:number) {
   ui.welcome = false
   open(i)
@@ -40,6 +46,7 @@ function find() {
 window.addEventListener('keydown', e => {
   if (e.isComposing || !loaded.value) return
   const k = e.key.toLowerCase()
+  if (document.querySelector('main dialog[open]')) return
   if (popup.value) {
     if (k==='escape') popup.value=''
     else if (k==='tab') dialog.value?.querySelector('button')?.focus()
@@ -55,11 +62,11 @@ window.addEventListener('keydown', e => {
   else if (e.ctrlKey && k==='w') close(ui.active)
   else if (e.ctrlKey && (k==='f' || k==='n')) {
     ui.panel=true
-    requestAnimationFrame(() => (k==='f' ? document.querySelector<HTMLInputElement>('[type=search]') : editor.value)?.focus())
+    requestAnimationFrame(() => (k==='f' ? document.querySelector<HTMLInputElement>('aside [type=search]') : editor.value)?.focus())
   } else return
   e.preventDefault()
 })
-const page = computed(() => pages[ui.active])
+const page = computed(() => pages[module.value])
 
 const popup = ref('')
 const dialog = ref<HTMLDialogElement>()
@@ -100,29 +107,32 @@ async function backup() {
     <div v-else class="shell" :class="{focus}" :data-ready="connected || undefined">
       <header>
         <strong><img src="../design/logo/DreamFlow.svg" width="28" height="28" alt="">DreamFlow</strong>
-        <select aria-label="浏览世界" v-model="view.world" @change="view.branch=current.branches[0].id">
+        <select aria-label="浏览世界" :value="view.world" @change="browse(($event.target as HTMLSelectElement).value)">
           <option v-for="world in worlds" :value="world.id" :key="world.id">{{ world.name }}</option>
         </select>
-        <select aria-label="浏览分支" v-model="view.branch" :disabled="!view.world">
+        <select aria-label="浏览分支" v-model="view.branch" :disabled="current.branches.length<2">
           <option v-for="b in current.branches" :value="b.id" :key="b.id">{{ b.name }}</option>
         </select>
         <button data-background @click="popup='后台状态'"><Activity/>后台未运行</button>
       </header>
       <div class="tabs">
         <div v-for="id in ui.tabs" :key="id" :class="{selected:id===ui.active}">
-          <button @click="open(id)"><component :is="icons[id]"/>{{ pages[id][1] }}</button>
-          <button v-if="ui.tabs.length>1 || id!==0" :aria-label="'关闭'+pages[id][1]" @click="close(id)"><X/></button>
+          <button @click="open(id)" :title="title(id)"><component :is="icons[typeof id==='number'?id:0]"/><span>{{ title(id) }}</span></button>
+          <button v-if="ui.tabs.length>1 || id!==0" :aria-label="'关闭'+title(id)" @click="close(id)"><X/></button>
         </div>
       </div>
       <nav>
-        <button v-for="(item,i) in pages" :key="i" :aria-current="ui.active===i" @click="open(i)">
+        <button v-for="(item,i) in pages" :key="i" :aria-current="module===i" @click="open(i)">
           <component :is="icons[i]"/>{{ item[0] }}
         </button>
       </nav>
       <div class="body">
       <main ref="main" @scroll="view.scroll=main!.scrollTop">
-        <div class="heading"><h1>{{ page[1] }}</h1>
+        <div class="heading"><h1>{{ selectedWorld ? '世界详情' : page[1] }}</h1>
+          <div class="page-actions">
           <button :aria-expanded="ui.panel" @click="ui.panel=!ui.panel"><PanelRight/>{{ ui.panel?'收起草稿':'随手记' }}</button>
+          <button v-if="ui.active===0" class="new-world" data-new-world :disabled="!!catalogError || listing" @click="worldPage?.create()">＋ 创建世界</button>
+          </div>
         </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
         <details v-for="copy in copies" :key="copy.id" data-recovery>
@@ -140,11 +150,13 @@ async function backup() {
             <button data-billing :aria-pressed="section==='billing'" @click="section='billing'"><Coins/>用量与预算</button>
             <button data-online :aria-pressed="section==='online'" @click="section='online'"><Globe/>在线调用</button>
             <button data-storage :aria-pressed="section==='storage'" @click="section='storage'"><Archive/>数据与备份</button>
+            <button data-personal :aria-pressed="section==='personal'" @click="section='personal'"><UserRound/>个人资料</button>
           </div>
           <Providers :visible="section==='models'" v-show="section==='models'"/>
           <Agents v-if="section==='agents'"/>
           <Billing v-if="section==='billing'"/>
           <Online v-if="section==='online'"/>
+          <PeoplePage v-if="section==='personal'" identity :worlds="catalog" :error="catalogError" :refresh="refresh"/>
           <section v-show="section==='storage'" class="settings">
           <h2><Archive/>{{ page[2] }}</h2>
           <p>{{ page[3] }}</p>
@@ -153,20 +165,12 @@ async function backup() {
           <p role="status">{{ feedback }}</p>
           </section>
         </div>
+        <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
+          :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" @open="open" @launch="launch"/>
+        <PeoplePage v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" @worlds="open(0)"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
-          <template v-if="ui.active===0 && ui.welcome">
-            <h2>从一个想法开始</h2>
-            <p>用随手记留下灵感，或在设置中配置模型并进行本地模拟。</p>
-            <div class="guide">
-              <button v-for="id in [1,2,3,0,5]" :key="id" @click="launch(id)"><component :is="icons[id]"/>{{ guide[id] }}</button>
-            </div>
-            <button class="skip" @click="ui.welcome=false">跳过引导</button>
-          </template>
-          <template v-else>
-            <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
-            <button v-if="ui.active===0" @click="ui.welcome=true">查看引导</button>
-          </template>
+          <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
         </section>
       </main>
       <aside v-if="ui.panel" :style="{width:ui.width+'px'}">

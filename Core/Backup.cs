@@ -46,14 +46,27 @@ public static class Backup
         using var command = connection.CreateCommand();
         command.CommandText = "PRAGMA integrity_check";
         if ((string?)command.ExecuteScalar() != "ok") throw new InvalidDataException();
+        command.CommandText = "PRAGMA foreign_key_check";
+        if (command.ExecuteScalar() != null) throw new InvalidDataException("数据库外键检查失败。");
         command.CommandText = "SELECT MigrationId FROM __EFMigrationsHistory ORDER BY MigrationId";
-        using var rows = command.ExecuteReader();
         var ids = new List<string>();
-        while (rows.Read()) ids.Add(rows.GetString(0));
+        using (var rows = command.ExecuteReader())
+            while (rows.Read()) ids.Add(rows.GetString(0));
         using var store = new Store(file);
         if (ids.Count == 0 || !store.Database.GetMigrations().Take(ids.Count).SequenceEqual(ids))
             throw new InvalidDataException("数据库版本不兼容");
+        if (ids.Contains("20261223000008_OwnershipIntegrity")) AuditOwners(connection);
         return ids.ToArray();
+    }
+
+    static void AuditOwners(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = OwnershipSchema.InvalidOwners + " LIMIT 1";
+        using var row = command.ExecuteReader();
+        if (!row.Read()) return;
+        var id = Guid.TryParse(row.GetString(1), out var key) ? key.ToString() : "无效标识";
+        throw new InvalidDataException($"资料归属异常（{row.GetString(0)}，{id}），已停止操作并保留原库。");
     }
 
     public static void Verify(string root)
@@ -113,6 +126,11 @@ public static class Backup
         using var staging = Staging.Begin(profile, new FileInfo(new Profile(backup).Database).Length);
         var candidate = staging.Candidate;
         File.Copy(new Profile(backup).Database, candidate);
+        if (versions[^1] == "20261223000007_People")
+        {
+            using var source = Open(candidate, SqliteOpenMode.ReadOnly);
+            AuditOwners(source);
+        }
         using (var next = new Store(candidate)) next.Database.Migrate();
         stage?.Invoke("migration");
         if (!Inspect(candidate).SequenceEqual(db.Database.GetMigrations())) throw new InvalidDataException();

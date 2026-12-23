@@ -16,6 +16,19 @@ public sealed class Store(string file) : DbContext
     public DbSet<ProviderRow> Providers => Set<ProviderRow>();
     public DbSet<Charge> Charges(bool online) => Set<Charge>(online ? "OnlineCharges" : "SimulationCharges");
     public DbSet<SourceLink> Sources => Set<SourceLink>();
+    public DbSet<World> Worlds => Set<World>();
+    public DbSet<WorldRevision> WorldRevisions => Set<WorldRevision>();
+    public DbSet<Branch> Branches => Set<Branch>();
+    public DbSet<LifeEnvironment> LifeEnvironments => Set<LifeEnvironment>();
+    public DbSet<WorldOperation> WorldOperations => Set<WorldOperation>();
+    public DbSet<CharacterCard> CharacterCards => Set<CharacterCard>();
+    public DbSet<CardRevision> CardRevisions => Set<CardRevision>();
+    public DbSet<ProfileFragment> ProfileFragments => Set<ProfileFragment>();
+    public DbSet<CharacterInstance> Instances => Set<CharacterInstance>();
+    public DbSet<InitialRelation> InitialRelations => Set<InitialRelation>();
+    public DbSet<ConversationScope> ConversationScopes => Set<ConversationScope>();
+    public DbSet<ConversationMember> ConversationMembers => Set<ConversationMember>();
+    public DbSet<PersonOperation> PersonOperations => Set<PersonOperation>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder options) =>
         options.UseSqlite(new SqliteConnectionStringBuilder
@@ -23,8 +36,14 @@ public sealed class Store(string file) : DbContext
             DataSource = file, Pooling = false, DefaultTimeout = 2
         }.ToString(), sqlite => sqlite.CommandTimeout(2));
 
+    // 索引由各结构配置显式列出，与手写迁移保持一致。
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
+        configurationBuilder.Conventions.Remove(typeof(Microsoft.EntityFrameworkCore.Metadata.Conventions.ForeignKeyIndexConvention));
+
     protected override void OnModelCreating(ModelBuilder model)
     {
+        WorldSchema.Configure(model);
+        PeopleSchema.Configure(model);
         model.Entity<Message>().HasKey(x => new { x.Conversation, x.Sequence });
         model.Entity<Message>().HasIndex(x => x.RequestId).IsUnique();
         model.Entity<SourceLink>().HasKey(x => new { x.Target, x.SourceVersion });

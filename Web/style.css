@@ -30,7 +30,7 @@ footer { border-top:1px solid #303441; font-size:13px }
 .sections [aria-pressed=true] { background:#3d3457; color:#ebe3ff }
 @media(max-width:1150px) {
   .preferences { display:block }
-  .sections { display:flex; border:0; padding-top:10px }
+  .sections { display:flex; flex-wrap:wrap; border:0; padding-top:10px }
   .sections button { width:auto }
 }
 code { display:block; padding:14px; background:#1d212c; margin-bottom:18px; user-select:all; border-radius:6px }
@@ -49,9 +49,14 @@ dialog section { padding:24px }
 [role=dialog] h2 { margin-top:3px }
 
 .shell { grid-template-rows:48px 43px minmax(0,1fr) 32px }
-.tabs { grid-column:1/-1; display:flex; padding:5px 8px 0 72px; gap:6px; overflow:auto; scrollbar-width:thin; border-bottom:1px solid #323644 }
+.tabs { grid-column:1/-1; display:flex; padding:5px 8px 0 72px; gap:6px; overflow:auto hidden; scrollbar-width:thin; scrollbar-color:#514c69 #171a23; border-bottom:1px solid #323644 }
 .tabs div { display:flex; flex:none; border:1px solid #333848; border-radius:7px 7px 0 0 }
 .tabs button:first-child { min-width:126px }
+.tabs button span { max-width:180px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.page-actions { display:flex; gap:10px }
+.page-actions .new-world { color:#181327; background:#b59aff; font-weight:600 }
+.page-actions .new-world:hover { background:#c7b0ff }
+.page-actions .new-world:disabled { opacity:.5; cursor:wait }
 .tabs button+button { padding:6px }
 .body { display:flex; min-height:0; min-width:0; position:relative }
 main { flex:1 }

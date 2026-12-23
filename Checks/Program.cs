@@ -71,6 +71,10 @@ try
     }
     Store.Initialize(profile);
     Recovery.Run(profile, Check);
+    WorldChecks.Run(profile, Check);
+    PeopleChecks.Run(profile, Check);
+    OwnershipChecks.Run(profile, Check);
+    SchemaChecks.Run(profile, Check);
     CatalogChecks.Run(profile, Check);
     await DirectoryChecks.Run(profile, Check);
     BillingChecks.Run(profile, Check);

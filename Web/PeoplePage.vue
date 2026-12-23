@@ -1,0 +1,321 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue'
+import { BookUser, ChevronRight, Layers, LockKeyhole, Pencil, Plus, Search, UserRound } from '@lucide/vue'
+import { api, connected } from './service'
+import type { World } from './context'
+
+type Card = { id:string; worldId:string|null; prototypeId:string|null }
+type Revision = { id:string; cardId:string; name:string; number:number; text:string }
+type Instance = { id:string; branchId:string; cardRevisionId:string|null; environmentId:string|null
+  alias:string|null; notes:string|null; participation:string|null; sourceInstanceId:string|null }
+type Relation = { id:string; fromId:string; toId:string; kind:string; description:string }
+type Roster = { revision:string; profile:{nickname:string;introduction:string}; cards:Card[]
+  revisions:Revision[]; instances:Instance[]; relations:Relation[] }
+const props=defineProps<{ worlds:World[]; identity?:boolean; context?:string; error:string; refresh:()=>Promise<void> }>()
+defineEmits<{worlds:[]}>()
+const data=ref<Roster>(), loading=ref(false), failure=ref(''), feedback=ref('')
+const search=ref(''), filter=ref(''), versions=ref(false), selected=ref('')
+const modal=ref<HTMLDialogElement>(), busy=ref(false), issue=ref('')
+const actions={prototype:'创建原型',version:'建立世界版本',edit:'编辑设定',place:'加入分支',apply:'应用新版',
+  profile:'编辑全局资料',identity:'分支身份',instance:'编辑实例',relation:'添加初始关系',editRelation:'编辑初始关系'}
+type Action=keyof typeof actions
+const modes:Record<string,string>={local:'所属世界',remote:'现实身份（远程）',independent:'独立参与者'}
+const form=ref<{action:Action;revision:string;operationId:string;id?:string;worldId:string;branchId:string;
+  environmentId:string;name:string;text:string;mode:string;otherId:string;selected:string[];relationId?:string;
+  useName:boolean;useText:boolean}>()
+let sequence=0
+async function read() {
+  const n=++sequence
+  loading.value=true
+  try {
+    const result:Roster=await api(props.identity?'identity':'people')
+    if(n===sequence) { data.value=result; failure.value='' }
+  } catch { if(n===sequence) failure.value='资料加载失败，请重试。' }
+  finally { if(n===sequence) loading.value=false }
+}
+watch(()=>props.worlds,()=>{ if(!form.value) void read() },{immediate:true})
+const active=computed(()=>props.worlds.filter(w=>!w.archived))
+const world=(id?:string|null)=>props.worlds.find(w=>w.id===id)
+const branches=computed(()=>props.worlds.flatMap(w=>w.branches.map(b=>({...b,world:w}))))
+const branch=(id:string)=>branches.value.find(b=>b.id===id)
+const currentBranch=computed(()=>branch(form.value?.branchId??''))
+const cards=computed(()=>data.value?.cards??[])
+const instances=computed(()=>data.value?.instances??[])
+const users=computed(()=>branches.value.flatMap(b=>instances.value.filter(i=>!i.cardRevisionId && i.branchId===b.id)))
+const latest=(id:string)=>data.value!.revisions.find(r=>r.cardId===id)!
+const pinned=(i:Instance)=>data.value!.revisions.find(r=>r.id===i.cardRevisionId)!
+const byId=(id:string)=>instances.value.find(i=>i.id===id)!
+const name=(i:Instance)=>i.alias??(i.cardRevisionId?pinned(i).name:data.value!.profile.nickname)
+const tag=(id:string)=>id.slice(0,6)
+function label(i:Instance) {
+  const same=instances.value.some(x=>x.id!==i.id && x.branchId===i.branchId && name(x)===name(i))
+  return name(i)+(same?' · '+tag(i.id):'')
+}
+const versionList=(id:string)=>cards.value.filter(c=>c.prototypeId===id)
+const catalog=computed(()=>cards.value.filter(c=>!!c.worldId===versions.value &&
+  (!versions.value || !filter.value || c.worldId===filter.value) &&
+  latest(c.id).name.toLowerCase().includes(search.value.trim().toLowerCase())))
+const card=computed(()=>cards.value.find(c=>c.id===selected.value))
+const info=computed(()=>card.value && latest(card.value.id))
+const target=computed(()=>world(card.value?.worldId))
+const placed=computed(()=>instances.value.filter(i=>i.cardRevisionId && pinned(i).cardId===selected.value))
+const outdated=computed(()=>placed.value.filter(i=>i.cardRevisionId!==info.value?.id))
+const peers=computed(()=>instances.value.filter(i=>i.branchId===form.value?.branchId && i.id!==form.value?.id))
+const links=(id:string)=>data.value!.relations.filter(r=>r.fromId===id || r.toId===id)
+function choose(id='') {
+  selected.value=id
+  modal.value?.closest('main')?.scrollTo(0,0)
+  feedback.value=''
+}
+function setEnvironment() {
+  const f=form.value!
+  const env=currentBranch.value?.environments??[]
+  f.environmentId=env.length===1 ? env[0].id : ''
+}
+async function start(action:Action,item?:Instance,link?:Relation) {
+  const setting=['version','edit','apply'].includes(action)?info.value:undefined
+  const profile=action==='profile'?data.value!.profile:undefined
+  const relation=action==='relation'||action==='editRelation'
+  const personal=action==='identity'
+  const dest=active.value.find(w=>w.id===props.context)??active.value[0]
+  const branchId=item?.branchId??(action==='place' && target.value?.branches.length===1 ? target.value.branches[0].id : '')
+  form.value={action,revision:data.value!.revision,operationId:crypto.randomUUID(),
+    id:item?.id??card.value?.id,worldId:action==='version'?dest?.id??'':'',branchId,
+    name:profile?.nickname??setting?.name??item?.alias??(personal?data.value!.profile.nickname:''),
+    text:relation?link?.description??'':profile?.introduction??setting?.text??item?.notes??(personal?data.value!.profile.introduction:''),
+    mode:link?.kind??item?.participation??(relation?'fact':''),otherId:link?.toId??(action==='apply'?setting!.id:''),
+    relationId:link?.id,selected:[],useName:personal && item?.alias==null,useText:personal && item?.notes==null,
+    environmentId:item?.environmentId??''}
+  if(action==='place') setEnvironment()
+  issue.value=''
+  feedback.value=''
+  await nextTick()
+  modal.value?.showModal()
+}
+function close() {
+  if(busy.value) return
+  modal.value?.close()
+  form.value=undefined
+}
+async function save() {
+  const f=form.value
+  if(!f || busy.value) return
+  busy.value=true
+  issue.value=''
+  try {
+    const {useName,useText,...cmd}=f
+    const result:{id:string}=await api('people',{...cmd,name:useName?null:f.name,text:useText?null:f.text,
+      worldId:f.worldId||null,branchId:f.branchId||null,otherId:f.otherId||null,
+      environmentId:f.action==='place'||(f.action==='identity' && f.mode==='local')?f.environmentId||null:null})
+    modal.value?.close()
+    form.value=undefined
+    await read()
+    if(f.action==='prototype'||f.action==='version') {
+      search.value=''; filter.value=''; choose(result.id)
+    }
+    feedback.value=f.action==='apply'?'已更新选中的 '+f.selected.length+' 个实例。':'已保存'
+  } catch(e) {
+    issue.value=e instanceof TypeError || e instanceof SyntaxError ? '保存结果未知，保留内容并重试可核对原操作。' :
+      e instanceof Error ? e.message : '保存失败，请重试。'
+  } finally { busy.value=false }
+}
+</script>
+<template>
+  <div class="people">
+    <div v-if="error || failure" role="alert" class="line">{{ error || failure }}<button @click="error?refresh():read()">重试</button></div>
+    <div v-else-if="!connected" role="alert">正在重新连接本机服务…</div>
+    <h2 v-if="!data">{{ failure ? '资料暂不可用' : '正在加载资料…' }}</h2>
+    <template v-else>
+      <div class="line spread tools">
+        <h2 v-if="identity"><UserRound/>个人资料</h2>
+        <div v-else-if="card" class="line">
+          <button data-return @click="choose()">全部角色</button><ChevronRight/>
+          <button v-if="card.prototypeId" data-parent @click="choose(card.prototypeId)">{{ latest(card.prototypeId).name }}</button>
+          <span>{{ card.worldId?'世界版本':'角色原型' }}</span>
+        </div>
+        <div v-else class="line">
+          <button :aria-pressed="!versions" @click="versions=false"><BookUser/>按原型</button>
+          <button :aria-pressed="versions" data-versions @click="versions=true"><Layers/>全部版本</button>
+          <select v-if="versions" v-model="filter" aria-label="筛选世界">
+            <option value="">全部世界</option>
+              <option v-for="w in worlds" :value="w.id" :key="w.id">{{ w.settings.name }} · {{ tag(w.id) }}{{ w.archived?'（归档）':'' }}</option>
+          </select>
+          <label class="search"><Search/><input type="search" v-model="search" placeholder="搜索角色名称" aria-label="搜索角色名称"/></label>
+        </div>
+        <div class="line">
+          <span role="status">{{ loading?'正在加载…':feedback }}</span>
+          <button :disabled="loading || busy" @click="refresh">刷新</button>
+          <button v-if="!identity && !card" class="primary" data-create-person @click="start('prototype')"><Plus/>创建原型</button>
+        </div>
+      </div>
+      <template v-if="identity">
+        <div class="portrait line">
+          <div class="monogram">{{ Array.from(data.profile.nickname)[0] }}</div>
+          <div class="grow"><small>全局身份</small><h2 data-profile-name>{{ data.profile.nickname }}</h2>
+            <p>{{ data.profile.introduction || '还没有填写简介' }}</p></div>
+          <button data-profile @click="start('profile')"><Pencil/>编辑资料</button>
+        </div>
+        <h2>生活分支 · {{ users.length }}</h2>
+        <p>未单独设置的昵称和简介会跟随全局资料。每条分支独立保留自己的关系和经历。</p>
+        <p v-if="!users.length">创建生活分支后，可以在这里设置身份。</p>
+        <div class="grid">
+          <article v-for="u in users" :key="u.id" data-user>
+            <small>{{ branch(u.branchId)?.world.settings.name }} · {{ branch(u.branchId)?.name }} · {{ tag(u.id) }}</small>
+            <div class="line spread"><h3>{{ name(u) }}</h3>
+              <button v-if="!branch(u.branchId)?.world.archived" data-identity @click="start('identity',u)">设置身份</button>
+              <span v-else>已归档</span></div>
+            <p>{{ (u.notes??data.profile.introduction) || '暂无简介' }}</p>
+            <small>{{ u.alias===null?'继承昵称':'独立昵称' }} · {{ u.notes===null?'继承简介':'独立简介' }}</small>
+            <div v-if="branch(u.branchId)?.world.isSpace">{{ modes[u.participation!] }}
+              {{ branch(u.branchId)?.environments.find(e=>e.id===u.environmentId)?.source.name }}</div>
+          </article>
+        </div>
+      </template>
+      <template v-else-if="card && info">
+        <div class="portrait line">
+          <div class="monogram">{{ Array.from(info.name)[0] }}</div>
+          <div class="grow">
+            <small>{{ target?.settings.name??'原型' }} · 第 {{ info.number }} 版 · {{ tag(card.id) }} {{ target?.archived?'· 已归档':'' }}</small>
+            <h2 data-card-title>{{ info.name }}</h2><p>{{ info.text || '还没有填写人物简介' }}</p>
+            <small class="line"><LockKeyhole/>未分类 · 仅作者可见，仅保存在本机</small>
+          </div>
+          <div v-if="!target?.archived" class="line">
+            <button data-edit-card @click="start('edit')"><Pencil/>编辑设定</button>
+            <button v-if="active.length" data-version :class="{primary:!target}" @click="start('version')">
+              {{ target?'复制为新版本':'建立世界版本' }}</button>
+            <button v-if="target?.branches.length" data-place class="primary" @click="start('place')"><Plus/>加入分支</button>
+          </div>
+        </div>
+        <template v-if="!card.worldId">
+          <h2>世界版本 · {{ versionList(card.id).length }}</h2>
+          <p>每个版本独立保存。修改原型不会改动已有版本。</p>
+          <button v-if="!active.length" class="primary" @click="$emit('worlds')">前往世界页创建世界</button>
+          <div class="grid">
+            <button class="tile" v-for="v in versionList(card.id)" :key="v.id" @click="choose(v.id)">
+              <small>{{ world(v.worldId)?.settings.name }} · {{ tag(v.id) }} {{ world(v.worldId)?.archived?'· 已归档':'' }}</small>
+              <h3>{{ latest(v.id).name }}</h3><p>{{ latest(v.id).text }}</p>
+            </button>
+          </div>
+        </template>
+        <template v-else>
+          <div class="line spread"><h2>分支实例 · {{ placed.length }}</h2>
+            <button v-if="outdated.length && !target?.archived" data-apply @click="start('apply')">对比并应用新版（{{ outdated.length }}）</button></div>
+          <p v-if="!target?.branches.length">先在世界详情中添加创作或生活分支。</p>
+          <p v-else>同一分支可以加入多个实例。名称、经历和关系各自独立，设定更新需手动应用。</p>
+          <div class="grid">
+            <article v-for="i in placed" :key="i.id" data-instance>
+              <small>{{ branch(i.branchId)?.name }} · {{ branch(i.branchId)?.environments.find(e=>e.id===i.environmentId)?.source.name??'创作' }}
+                · {{ tag(i.id) }}</small>
+              <div class="line spread"><h3>{{ name(i) }}</h3><span class="badge" :class="{old:pinned(i).id!==info.id}">第 {{ pinned(i).number }} 版</span></div>
+              <p>{{ i.notes||'暂无分支备注' }}</p>
+              <div v-for="r in links(i.id)" :key="r.id" class="relation">
+                <small>{{ r.kind==='fact'?'关系事实':'单向态度' }} · {{ label(byId(r.fromId)) }} → {{ label(byId(r.toId)) }}</small>
+                <p>{{ r.description }}</p>
+                <button v-if="!target?.archived" @click="start('editRelation',byId(r.fromId),r)">修改关系</button>
+              </div>
+              <div v-if="!target?.archived" class="line">
+                <button data-edit-instance @click="start('instance',i)">编辑实例</button>
+                <button data-relation @click="start('relation',i)">添加关系</button>
+              </div>
+            </article>
+          </div>
+        </template>
+      </template>
+      <template v-else>
+        <div class="people-empty" v-if="!catalog.length">
+          <img src="./horizon.svg" alt="">
+          <h2>{{ cards.length?'没有匹配的角色':'还没有角色' }}</h2>
+          <p>{{ cards.length?'切换视图或调整筛选条件。':'从一个名字开始。可以先创建原型，之后再为不同世界写下各自的故事。' }}</p>
+        </div>
+        <template v-else>
+          <h2>{{ versions?'世界版本':'角色原型' }} · {{ catalog.length }}</h2>
+          <div class="grid">
+            <button class="tile" data-card v-for="c in catalog" :key="c.id" @click="choose(c.id)">
+              <div class="monogram">{{ Array.from(latest(c.id).name)[0] }}</div>
+              <h3>{{ latest(c.id).name }}</h3>
+              <small>{{ c.worldId?world(c.worldId)?.settings.name:versionList(c.id).length+' 个世界版本' }} · {{ tag(c.id) }} {{ world(c.worldId)?.archived?'· 已归档':'' }}</small>
+              <p>{{ latest(c.id).text || '暂无简介' }}</p>
+            </button>
+          </div>
+        </template>
+      </template>
+    </template>
+    <dialog ref="modal" aria-labelledby="person-title" @cancel.prevent="close">
+      <form v-if="form && data" @submit.prevent="save">
+        <fieldset :disabled="busy">
+          <h2 id="person-title">{{ actions[form.action] }}</h2>
+          <p v-if="form.branchId">{{ currentBranch?.world.settings.name }} · {{ currentBranch?.name }}</p>
+          <label v-if="form.action==='version'">目标世界
+            <select required data-target v-model="form.worldId">
+              <option v-for="w in active" :key="w.id" :value="w.id">{{ w.settings.name }} · {{ tag(w.id) }}</option>
+            </select>
+          </label>
+          <label v-if="form.action==='place'">目标分支
+            <select data-destination required v-model="form.branchId" @change="setEnvironment">
+              <option disabled value="">请选择分支</option>
+              <option v-for="b in target?.branches" :key="b.id" :value="b.id">{{ b.name }} · {{ b.purpose==='creation'?'创作':'生活' }}</option>
+            </select>
+          </label>
+          <label v-if="form.action==='identity' && currentBranch?.world.isSpace">参与方式
+            <select v-model="form.mode" @change="setEnvironment" data-participation>
+              <option v-for="(title,key) in modes" :value="key" :key="key">{{ title }}</option>
+            </select>
+          </label>
+          <label v-if="(form.action==='place' && currentBranch?.purpose==='life') || (form.action==='identity' && form.mode==='local')">生活环境
+            <select required v-model="form.environmentId" data-environment>
+              <option disabled value="">请选择生活环境</option>
+              <option v-for="e in currentBranch?.environments" :key="e.id" :value="e.id">{{ e.source.name }} · {{ tag(e.id) }}</option>
+            </select>
+          </label>
+          <template v-if="form.action==='apply' && info">
+            <div class="compare"><small>新版 · 第 {{ info.number }} 版</small><h3>{{ info.name }}</h3><p>{{ info.text || '无简介' }}</p></div>
+            <p>选择要更新的实例。保留分支别名、备注与关系，未选实例继续使用原稿。</p>
+            <label v-for="i in outdated" :key="i.id" class="compare" >
+              <span class="line"><input data-select type="checkbox" v-model="form.selected" :value="i.id"/>
+                {{ branch(i.branchId)?.name }} · {{ name(i) }} · {{ tag(i.id) }}</span>
+              <small>原稿 · 第 {{ pinned(i).number }} 版 · {{ pinned(i).name }}</small>
+              <span class="preserve">{{ pinned(i).text||'无简介' }}</span>
+            </label>
+          </template>
+          <template v-else-if="form.action==='relation'||form.action==='editRelation'">
+            <p v-if="!peers.length">请先在这个分支加入另一位人物。</p>
+            <template v-else>
+              <label>{{ label(byId(form.id!)) }} → 关系对象
+                <select data-peer required v-model="form.otherId" :disabled="!!form.relationId">
+                  <option disabled value="">请选择同一分支的对象</option>
+                  <option v-for="i in peers" :key="i.id" :value="i.id">{{ name(i) }} · {{ i.cardRevisionId?'人物':'本人' }} · {{ tag(i.id) }}</option>
+                </select>
+              </label>
+              <label>关系类型<select v-model="form.mode" :disabled="!!form.relationId">
+                <option value="fact">关系事实</option><option value="attitude">单向态度</option>
+              </select></label>
+              <label>关系描述<textarea data-text required maxlength="6000" v-model="form.text" /></label>
+            </template>
+          </template>
+          <template v-else>
+            <p v-if="form.action==='edit'">{{ target?'保存为新修订，已有实例保持原稿。':'不改动已有世界版本。' }}</p>
+            <p v-if="form.action==='version'">从当前设定复制，可独立改名和修改简介。不会带入分支经历。</p>
+            <template v-if="form.action==='identity'">
+              <button type="button" data-reset @click="form.useName=form.useText=true">全部恢复继承</button>
+              <label class="line"><input type="checkbox" data-use-name v-model="form.useName"/>继承昵称 · {{ data.profile.nickname }}</label>
+            </template>
+            <label v-if="!form.useName">{{ identity?'昵称':['place','instance'].includes(form.action)?'分支别名（留空沿用设定）':'角色名称' }}
+              <input type="text" data-name maxlength="80" v-model="form.name" :required="!['place','instance'].includes(form.action)"/>
+            </label>
+            <label v-if="form.action==='identity'" class="line"><input type="checkbox" data-use-text v-model="form.useText"/>继承全局简介</label>
+            <label v-if="!form.useText">{{ ['place','instance'].includes(form.action)?'分支备注':'简介' }}
+              <textarea data-text maxlength="6000" rows="4" v-model="form.text" placeholder="选填，仅保存在本机" />
+            </label>
+          </template>
+          <p v-if="issue" role="alert">{{ issue }}</p>
+          <div class="line end">
+            <button type="button" @click="close">取消</button>
+            <button class="primary" data-save-person :disabled="!connected || (form.action==='apply' && !form.selected.length) ||
+              (form.action==='relation' && !peers.length)">{{ busy?'保存中…':form.action==='apply'?'确认应用':'保存' }}</button>
+          </div>
+        </fieldset>
+      </form>
+    </dialog>
+  </div>
+</template>
+<style scoped src="./people.css"></style>

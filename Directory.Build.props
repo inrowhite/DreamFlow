@@ -4,6 +4,6 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <Version>0.1.0-alpha.2</Version>
+    <Version>0.1.0-alpha.3-preview.2</Version>
   </PropertyGroup>
 </Project>

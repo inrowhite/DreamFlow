@@ -59,7 +59,7 @@ static class Program
         {
             using var seed = new Store(profile.Database);
             Workspace.Write(seed, "window", "{bad");
-            Workspace.Write(seed, "workspace", """{"active":99,"tabs":[0,0],"drafts":{"0//":{"text":"原始草稿"}}}""");
+            Workspace.Write(seed, "workspace", """{"schema":1,"active":99,"tabs":[0,0],"drafts":{"0//":{"text":"原始草稿"},"1/demo-1/life":{"text":"旧示例随手记"}}}""");
             seed.SaveChanges();
         }
         string previous = "";
@@ -73,7 +73,7 @@ static class Program
         var home = server.Home;
         using var window = new Shell(smoke, profile);
         int result = 1;
-        using var timeout = new System.Windows.Forms.Timer { Interval = 60000 };
+        using var timeout = new System.Windows.Forms.Timer { Interval = 120000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
 
@@ -139,6 +139,12 @@ static class Program
                 await Attach();
                 result = 0;
                 if (!smoke) return;
+                var ratio = await window.Web.ExecuteScriptAsync("window.devicePixelRatio");
+                Console.WriteLine($"DPI host={window.DeviceDpi} web={ratio} window={window.Width}x{window.Height}");
+                if (Environment.GetEnvironmentVariable("DREAMFLOW_SMOKE_DPI") is string expected &&
+                    (window.DeviceDpi.ToString() != expected ||
+                     double.Parse(ratio, System.Globalization.CultureInfo.InvariantCulture) != window.DeviceDpi / 96.0))
+                    throw new InvalidOperationException("DPI mismatch");
                 if (restart)
                 {
                     if (!window.Ready) throw new InvalidOperationException();

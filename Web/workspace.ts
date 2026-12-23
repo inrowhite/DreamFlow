@@ -1,16 +1,43 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
 import { api, changes, connect, connected, problem } from './service'
-import { worlds } from './context'
+import { legacy, type Choice, type World } from './context'
 
-import { initial, normalize } from './layout'
+import { initial, normalize, type Tab } from './layout'
 const useWorkspace = defineStore('workspace', { state:initial })
 
 export function workspace() {
   const ui = useWorkspace()
-  const view = computed(() => ui.views[ui.active])
-  const current = computed(() => worlds.find(w => w.id === view.value.world)!)
-  const key = computed(() => [ui.active, view.value.world, view.value.branch].join('/'))
+  const catalog = ref<World[]>([])
+  const catalogError = ref('')
+  const listing = ref(false)
+  let query = 0
+  async function refresh() {
+    const id = ++query
+    listing.value = true
+    try {
+      const result:World[] = await api('worlds')
+      if (id===query) { catalog.value=result; catalogError.value='' }
+    } catch {
+      if (id===query) catalogError.value='世界列表加载失败，已保留原有标签和草稿。'
+    } finally { if(id===query) listing.value=false }
+  }
+  const module = computed(() => typeof ui.active==='number' ? ui.active : 0)
+  watch(module, (next, previous) => {
+    if (next===0 && (previous===1 || previous===5)) void refresh()
+  })
+  const view = computed(() => typeof ui.active==='number' ? ui.views[ui.active] : ui.objects[ui.active])
+  const worlds = computed<Choice[]>(() => [
+    legacy[0],
+    ...catalog.value.filter(w=>!w.archived || w.id===view.value.world).map(w=>({
+      id:w.id,name:w.settings.name+(w.archived?'（已归档）':''),
+      branches:[{id:'',name:'世界概览'},...w.branches.map(b=>({id:b.id,name:b.name+' · '+(b.purpose==='life'?'生活':'创作')}))]
+    })),
+    ...legacy.slice(1).filter(w=>ui.views.some(v=>v.world===w.id) || Object.keys(ui.drafts).some(k=>k.split('/')[1]===w.id))
+  ])
+  const current = computed(() => worlds.value.find(w => w.id === view.value.world) ??
+    {id:view.value.world,name:'来源暂不可用',branches:[]})
+  const key = computed(() => [module.value, view.value.world, view.value.branch].join('/'))
   const draft = computed(() => ui.drafts[key.value] ??= { text:'', scroll:0, caret:0 })
   const saveState = ref('正在恢复')
   const loaded = ref(false)
@@ -88,12 +115,12 @@ export function workspace() {
 
   async function restore() {
     const saved = await api('workspace')
-    if (dirty || attempt || pending || saved.revision < revision) return
+    if (dirty || attempt || pending || saved.revision < revision || (loaded.value && saved.revision===revision)) return
     revision = saved.revision
     if (saved.state !== null || saved.invalid) {
       const { state, repaired } = normalize(saved.state)
-      preserveOriginal = repaired || saved.invalid
-      if (preserveOriginal) problem.value='部分工作区数据无法读取，已恢复可用草稿。原始记录将保留在本机数据库。'
+      preserveOriginal = repaired || saved.invalid || saved.state?.schema!==2
+      if (repaired || saved.invalid) problem.value='部分工作区数据无法读取，已恢复可用草稿。原始记录将保留在本机数据库。'
       loaded.value = false
       ui.$state = state
     }
@@ -110,17 +137,28 @@ export function workspace() {
         return []
       })
       try {
-        await restore()
+        await Promise.all([restore(), refresh()])
         if (loaded.value) bridge?.postMessage('ready')
       }
       catch { problem.value = '无法恢复工作区或来源已失效。原草稿已保留，请检查资料版本。' }
     }
   }
-  function open(id:number) {
+  function open(id:Tab, branch?:string) {
+    if (typeof id==='string') {
+      if (!ui.objects[id]) ui.objects[id]={world:id,branch:'',scroll:0}
+      if (branch!==undefined) ui.objects[id].branch=branch
+      ui.recent=[id,...ui.recent.filter(x=>x!==id)].slice(0,50)
+    }
     if (!ui.tabs.includes(id)) ui.tabs.push(id)
     ui.active = id
   }
-  function close(id:number) {
+  function browse(id:string) {
+    if (module.value===0 && catalog.value.some(w=>w.id===id)) { open(id); return }
+    if (typeof ui.active==='string') open(0)
+    view.value.world=id
+    view.value.branch=current.value.branches[0]?.id ?? ''
+  }
+  function close(id:Tab) {
     const at = ui.tabs.indexOf(id)
     ui.tabs.splice(at,1)
     if (!ui.tabs.length) ui.tabs.push(0)
@@ -138,8 +176,9 @@ export function workspace() {
     host.saveResult = 'pending'
     flush().then(ok => host.saveResult = ok ? 'ok' : 'error')
   }
-  host.reloadWorkspace = () => { if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
+  host.reloadWorkspace = () => { void refresh(); if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
   changes.onreconnected(() => host.reloadWorkspace?.())
   void start()
-  return { copies, discard, recordInput, ui, view, current, draft, flush, open, close, resize, editor, main, loaded, saveState }
+  return { copies, discard, recordInput, ui, module, view, current, worlds, catalog, refresh, listing, catalogError,
+    browse, draft, flush, open, close, resize, editor, main, loaded, saveState }
 }

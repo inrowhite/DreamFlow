@@ -1,0 +1,153 @@
+using DreamFlow.Core;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace DreamFlow;
+
+static class WorldSmoke
+{
+    public static async Task Run(Form window, WebView2 web, Func<string,string,Task> expect, Profile profile)
+    {
+        Task<string> Js(string script) => web.ExecuteScriptAsync(script);
+        async Task Capture(string stage)
+        {
+            if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is not string prefix) return;
+            await Task.Delay(220);
+            using var file = File.Open(prefix+"."+stage+".png",FileMode.CreateNew);
+            await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+        }
+        await Js("""
+            const el=s=>document.querySelector(s), tap=s=>el(s).click(),
+              typeWorld=(s,v)=>{const f=el(s);f.value=v;f.dispatchEvent(new Event('input'));f.dispatchEvent(new Event('change'))},
+              saveWorld=()=>tap('[data-save-world]'), listWorlds=()=>tap('nav button'),
+              worldName=n=>typeWorld('[data-world-name]',n);
+            tap('aside .heading button');listWorlds()
+            """);
+        await expect("!!el('[data-old-notes]') && !!el('.world-empty')","empty library with legacy notes");
+        await Js("tap('[data-new-world]')");
+        await expect("!!el('dialog.world-dialog:modal')","new world modal");
+        await Js("""
+            worldName('九州仙途');typeWorld('[data-world-background]','群山尽处，听雨阁俯瞰九州。');
+            typeWorld('[data-world-rules]','山门只在晨钟响起时开启。');tap('[data-main-world]');
+            tap('.world-dialog .world-end button:nth-child(2)')
+            """);
+        await expect("!!el('.world-feedback button') && !el('.world-card')","postponed world is only a draft");
+        await Js("tap('.world-feedback button')");
+        await expect("el('[data-world-name]')?.value==='九州仙途'","restore unfinished world");
+        await Capture("edit");
+        await Js("""
+            const beforeSave=window.fetch;
+            window.fetch=async(path,options)=>{
+              const response=await beforeSave(path,options)
+              if(path==='/api/worlds' && options?.method==='POST' && response.ok) throw new TypeError()
+              return response
+            };saveWorld()
+            """);
+        await expect("el('.world-dialog [role=alert]')?.innerText.includes('重试') && el('[data-world-name]').value==='九州仙途'",
+            "lost world response retains form");
+        await Js("window.fetch=beforeSave;saveWorld()");
+        await expect("el('.world-hero h2')?.innerText==='九州仙途' && !el('[data-branch]')","save branchless world");
+        await Js("tap('[data-edit-world]')");
+        await Js("typeWorld('[data-world-rules]','山门在晨钟响起时开启。');saveWorld()");
+        await expect("el('.world-hero')?.innerText.includes('第 2 版')","edit creates a revision");
+        foreach (var purpose in new[] { "creation","life" })
+        {
+            var name = purpose == "creation" ? "创作线" : "门下日常";
+            await Js("tap('[data-new-branch]')");
+            await Js($"typeWorld('[data-purpose]','{purpose}');worldName('{name}');saveWorld()");
+            await expect($"el('.branch-item.browsing')?.innerText.includes('{name}')", "open "+purpose);
+        }
+        await Js("tap('.browsing [data-clone-branch]')");
+        await Js("saveWorld()");
+        await expect("!!el('.browsing [data-default-branch]')","independent branch");
+        await Js("tap('.browsing [data-default-branch]')");
+        await expect("!!el('dialog.world-dialog:modal [data-save-world]:enabled')","default dialog ready");
+        await Js("saveWorld()");
+        await expect("""
+            !el('dialog.world-dialog[open]') && !el('.browsing [data-default-branch]') &&
+            el('.browsing [data-branch]')?.innerText.includes('门下日常 · 副本') &&
+            el('.browsing p')?.innerText.includes('生活 · 默认')
+            ""","switch default branch");
+        await Capture("detail");
+        await Js("tap('[data-copy-world]')");
+        await expect("!!el('dialog.world-dialog:modal [data-include]:enabled') && !!el('[data-save-world]:enabled')",
+            "copy dialog ready");
+        await Js("worldName('九州夜话');tap('[data-include]')");
+        var people = new People(profile);
+        people.Apply(new(Guid.NewGuid(),people.Read(true).Revision,"profile",Name:"我"));
+        await Js("saveWorld()");
+        await expect("""
+            !!el('[data-review-source]:enabled') && el('[data-world-name]')?.value==='九州夜话' &&
+            el('[data-include]')?.checked && el('.world-dialog [role=alert]')?.innerText.includes('来源已变化')
+            ""","stale copy retains form");
+        await Js("tap('[data-review-source]')");
+        await expect("""
+            !!el('[data-save-world]:enabled') && el('.world-dialog [role=alert]')?.innerText.includes('已刷新来源') &&
+            el('.world-dialog')?.innerText.includes('门下日常 · 副本')
+            ""","review updated copy scope before saving");
+        if (new Worlds(profile).List().Length != 1) throw new InvalidOperationException();
+        await Js("saveWorld()");
+        await expect("!el('dialog.world-dialog[open]') && el('.world-hero h2')?.innerText==='九州夜话' && document.querySelectorAll('[data-branch]').length===3",
+            "copy world with branches");
+        await Js("""
+            beforeSave('/api/worlds').then(r=>r.json()).then(rows=>{
+              const copy=rows.find(w=>w.settings.name==='九州夜话')
+              window.copyVerified=rows.length===2 && copy?.branches.length===3 &&
+                copy.branches.some(b=>b.name==='门下日常 · 副本' && b.isDefault)
+            })
+            """);
+        await expect("window.copyVerified===true","copy API and default branch");
+        using (var db = new Store(profile.Database))
+        {
+            var id = db.WorldRevisions.Single(r => r.Name == "九州夜话").WorldId;
+            if (db.WorldOperations.Count(o => o.WorldId == id) != 1 ||
+                db.Branches.Count(b => b.WorldId == id && b.SourceBranchId != null) != 3)
+                throw new InvalidOperationException();
+            Console.WriteLine("PASS copy persisted once with three mapped branches");
+        }
+        await Js("tap('.tabs button[title=九州仙途]')");
+        await expect("el('.browsing')?.innerText.includes('门下日常 · 副本')","object tab preserves branch");
+        await Js("tap('.tabs button[title=九州夜话]')");
+        await expect("!el('.browsing') && el('.world-hero h2')?.innerText==='九州夜话'","other tab still in overview");
+        await Js("tap('[data-archive-world]')");
+        await Js("saveWorld()");
+        await expect("!!el('[data-restore-world]') && !el('[data-edit-world]')","archive is read only");
+        await Js("tap('[data-restore-world]')");
+        await Js("saveWorld()");
+        await expect("!!el('[data-edit-world]')","restore world");
+        await Js("listWorlds()");
+        await Js("tap('[data-new-world]')");
+        await Js("tap('[data-space]');worldName('听雨阁')");
+        await Js("document.querySelectorAll('[data-env]').forEach(i=>i.click());saveWorld()");
+        await expect("el('.world-hero h2')?.innerText==='听雨阁' && el('.branch-item')?.innerText.includes('九州仙途')",
+            "space with source environments");
+        await Js("listWorlds()");
+        await expect("document.querySelectorAll('.world-card').length===3","world catalog");
+        await Capture("catalog");
+        await Js("""
+            window.fetch=(path,options)=>path==='/api/worlds'?Promise.reject(new TypeError()):beforeSave(path,options);
+            window.reloadWorkspace()
+            """);
+        await expect("el('.world-feedback')?.innerText.includes('加载失败')","catalog error preserves tabs");
+        await Js("window.fetch=beforeSave;tap('.world-feedback button')");
+        await expect("document.querySelectorAll('.world-card').length===3","catalog retry");
+        await Js("typeWorld('.world-search input','并无此名')");
+        await expect("!!el('.world-empty')","empty search");
+        await Js("typeWorld('.world-search input','九州')");
+        await expect("document.querySelectorAll('.world-card').length===2","world search");
+        await Js("typeWorld('.world-search input','');tap('.filters button:nth-child(4)')");
+        await expect("document.querySelectorAll('.world-card').length===1 && el('.world-card').innerText.includes('九州夜话')",
+            "parallel filter");
+        window.Size = new(930,650);
+        await Task.Delay(220);
+        await expect("document.body.scrollWidth<=innerWidth && el('main').scrollWidth<=el('main').clientWidth",
+            "narrow catalog");
+        await Js("tap('[data-old-notes]')");
+        await Js("saveWorld()");
+        await expect("el('aside textarea')?.value.startsWith('测试灵感') && el('header select').value!=='demo-1'",
+            "copy legacy note to selected world");
+        await Js("pick(0,'demo-1')");
+        await Js("pick(1,'life')");
+        await expect("el('aside textarea')?.value.endsWith('AB')","original note retained");
+    }
+}
