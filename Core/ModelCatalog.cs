@@ -9,7 +9,11 @@ public record ModelSpec(string ModelId, int Context, int Output, decimal Tempera
     decimal? InputPrice, decimal? OutputPrice, decimal? CachePrice, string Instructions);
 public record ProviderSpec(string Name, string Address, ModelSpec[] Models);
 public record ProviderChange(Guid Id, Guid Revision, ProviderSpec? Spec);
-public record ProviderView(Guid Id, Guid Revision, ProviderSpec Spec, bool Configured);
+public record ProviderView(Guid Id, Guid Revision, ProviderSpec Spec, bool Configured)
+{
+    public Dictionary<string,string> ThinkingModes => Spec.Models.ToDictionary(m=>m.ModelId,
+        m=>OnlineCompletions.ThinkingMode(Spec.Address,m.ModelId));
+}
 public class CatalogError(string message) : Exception(message);
 
 public interface ICredentials

@@ -27,11 +27,33 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
 
     public void Validate(TrialPreview plan)
     {
+        if (plan.Quote.Request.Test==null && plan.Input.Thinking && ThinkingMode(plan.Address,plan.Target.Model)=="default")
+            throw new CatalogError("当前模型未确认思考参数，请使用服务默认设置。");
         if (string.IsNullOrWhiteSpace(readKey(Binding(plan),plan.Address)))
             throw new CatalogError("请重新设置本机 API Key。");
     }
 
-    static HttpRequestMessage Create(TrialPreview plan)
+    internal static string ThinkingMode(string address,string model)
+    {
+        var preset=ProviderDirectory.Match(address)?.Code;
+        return (preset,model) switch
+        {
+            ("deepseek","deepseek-flash" or "deepseek-pro" or "deepseek-v4-flash" or "deepseek-v4-pro")=>"toggle",
+            ("kimi","kimi-k2.5" or "kimi-k2.6")=>"toggle",
+            ("kimi",var id) when id.StartsWith("kimi-k3",StringComparison.Ordinal)=>"level",
+            ("gemini",var id) when id.StartsWith("gemini-2.5-flash",StringComparison.Ordinal) &&
+                !id.Contains("image") && !id.Contains("tts")=>"effort",
+            ("gemini",var id) when id is "gemini-helium" or "gemini-2.5-pro" ||
+                (id.StartsWith("gemini-3") || id.StartsWith("gemini-4")) && !id.Contains("image")=>"level",
+            ("grok","grok-4.3")=>"effort",
+            ("grok","grok-4.5" or "grok-4.6" or "grok-4.7")=>"level",
+            ("openai","gpt-5.1" or "gpt-5.2" or "gpt-5.4" or "gpt-5.4-mini" or "gpt-5.4-nano" or "gpt-5.5")=>"effort",
+            ("openai","gpt-5" or "gpt-5-mini" or "gpt-5-nano" or "o3" or "o4-mini")=>"level",
+            _=>"default"
+        };
+    }
+
+    internal static HttpRequestMessage Create(TrialPreview plan)
     {
         var request=new HttpRequestMessage(HttpMethod.Post,plan.Address+"/chat/completions");
         var preset=ProviderDirectory.Match(plan.Address)?.Code;
@@ -43,9 +65,13 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         };
         if (plan.Quote.Request.Test==null)
         {
-            if (preset=="deepseek" && plan.Target.Model=="deepseek-flash")
+            var mode=ThinkingMode(plan.Address,plan.Target.Model);
+            if (mode=="toggle")
                 body["thinking"]=new { type=plan.Input.Thinking?"enabled":"disabled" };
-            body["temperature"]=plan.Temperature;
+            if (mode is "effort" or "level")
+                body["reasoning_effort"]=plan.Input.Thinking?"high":mode=="level"?"low":"none";
+            if (mode=="default" || preset is "deepseek" or "gemini")
+                body["temperature"]=plan.Temperature;
         }
         if (plan.Input.Stream) body["stream_options"]=new { include_usage=true };
         if (plan.Json) body["response_format"]=new { type="json_object" };

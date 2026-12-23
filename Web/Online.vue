@@ -4,10 +4,10 @@ import { api, changes, connected } from './service'
 import Billing from './Billing.vue'
 
 type Model={modelId:string,output:number,pricing:string,streaming:boolean,structured:boolean}
-type Provider={id:string,revision:string,configured:boolean,spec:{name:string,address:string,models:Model[]}}
+type Provider={thinkingModes:Record<string,string>,id:string,revision:string,configured:boolean,spec:{name:string,address:string,models:Model[]}}
 import { verification, pollWhileRunning, type Entry, type Quote } from './verification'
 type Preview={messages:{role:string,content:string}[],quote:Quote,address:string,json:boolean,input:{stream:boolean},omitted:number}
-type State={sequence:number,turn:{id:string,state:string,usage:{output:number,reasoning:number|null}|null,reply:string,text:string,notice:string,test:string|null}|null,
+type State={sequence:number,turn:{id:string,state:string,stream:boolean|null,thinking:boolean|null,target:{model:string},usage:{output:number,reasoning:number|null}|null,reply:string,text:string,notice:string,test:string|null}|null,
   billingState:string,amount:number|null,currency:string}
 const tab=ref('budget')
 const options=ref<{provider:Provider,model:Model}[]>([])
@@ -17,9 +17,11 @@ const agents=ref<{revision:string,items:{name:string,id:string,output:number}[]}
 const actor=ref('actor')
 const stream=ref(false)
 const thinking=ref(false)
-const flash=computed(()=>active.value?.provider.spec.address==='https://api.deepseek.com' && active.value.model.modelId==='deepseek-flash')
+const policy=computed(()=>active.value?.provider.thinkingModes[active.value.model.modelId]??'default')
+const thinkingLabel=computed(()=>policy.value==='level'?'增强思考（不勾选为低强度，勾选为高强度）':
+  policy.value==='default'?'使用服务默认思考设置（未确认可调）':'开启思考（推理和正文共用输出额度）')
 const agentLimit=computed(()=>agents.value?.items.find(a=>a.id===actor.value)?.output)
-watch(selected,()=>{thinking.value=false})
+watch([selected,policy],()=>{thinking.value=false})
 const question=ref('')
 const extra=ref('')
 const mode=ref('plain')
@@ -74,7 +76,7 @@ function prepare(){
     const {provider,model}=active.value
     const p:Preview=await api('online/trial/preview',{revision:agents.value!.revision,agentId:actor.value,
       target:{provider:provider.id,model:model.modelId},text:tab.value==='chat'?question.value:'',extra:tab.value==='chat'?extra.value:'',
-      scenario:currentMode.value,thinking:tab.value==='chat'&&flash.value&&thinking.value,stream:stream.value,previous:turn.value?.id??'00000000-0000-0000-0000-000000000000'})
+      scenario:currentMode.value,thinking:tab.value==='chat'&&policy.value!=='default'&&thinking.value,stream:stream.value,previous:turn.value?.id??'00000000-0000-0000-0000-000000000000'})
     if(p.quote.providerRevision!==provider.revision) throw new Error('供应商已变更，请刷新核对。')
     preview.value=p
   })
@@ -114,6 +116,7 @@ watch(connected,ok=>{invalidate();if(ok)load()})
         <button v-if="running" @click="command('stop')">停止</button>
         <button v-else @click="command('clear')">清空在线试聊</button>
       </div>
+      <p>{{turn.target.model}}<span v-if="turn.stream!=null"> · {{turn.stream?'流式':'普通'}}</span><span v-if="turn.thinking!=null"> · {{turn.thinking?'已勾选思考选项':'未勾选思考选项'}}</span></p>
       <p class="copy">{{turn.text}}</p>
       <div class="copy">{{turn.reply}}</div>
       <p v-if="turn.usage">输出 {{turn.usage.output}} Token<span v-if="turn.usage.reasoning!=null">，其中推理 {{turn.usage.reasoning}} Token</span></p>
@@ -145,7 +148,7 @@ watch(connected,ok=>{invalidate();if(ok)load()})
         <template v-else>
           <label>Agent<select v-model="actor"><option v-for="a in agents?.items" :key="a.id" :value="a.id">{{a.name}}</option></select></label>
           <p>Agent 单次输出上限 {{agentLimit}} Token · 模型上限 {{active.model.output}} Token。可在「Agent 与试聊」调整单次上限。</p>
-          <label v-if="flash"><input data-thinking type="checkbox" v-model="thinking">开启 DeepSeek 思考（推理和正文共用输出额度）</label>
+          <label><input data-thinking type="checkbox" :disabled="policy==='default'" v-model="thinking">{{thinkingLabel}}</label>
           <textarea data-chat-question rows="4" v-model="question" maxlength="6000" placeholder="仅填写允许发往该服务的文字"></textarea>
           <textarea rows="2" v-model="extra" maxlength="2000" placeholder="本次参考文字（模板使用 selected_text 时填写）"></textarea>
           <label><input type="checkbox" v-model="stream">流式回复</label>
@@ -154,7 +157,7 @@ watch(connected,ok=>{invalidate();if(ok)load()})
         <button data-live-preview @click="prepare" :disabled="!active.provider.configured||active.model.pricing==='unknown'||(tab==='chat'&&!question.trim())">预览在线请求</button>
         <article v-if="preview">
           <b>{{preview.quote.service}} · {{preview.quote.request.model}}</b>
-          <p v-if="flash&&tab==='chat'">思考模式已{{thinking?'开启':'关闭'}}</p>
+          <p v-if="tab==='chat'">{{policy==='default'?'思考模式由服务决定':policy==='level'?'思考强度为'+(thinking?'高':'低'):'思考模式已'+(thinking?'开启':'关闭')}}</p>
           <p>{{preview.address}}/chat/completions · {{preview.input.stream?'流式':'普通'}} · {{preview.json?'JSON':'文本'}}</p>
           <div v-for="(line,i) in preview.messages" :key="i" class="copy">{{line.role}} · {{line.content}}</div>
           <p>预估输入 {{preview.quote.request.input}}，最多输出 {{preview.quote.request.output}} Token · 预留 {{cost(preview.quote.estimate,preview.quote.price.accounting)}}</p>

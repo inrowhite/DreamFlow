@@ -40,6 +40,7 @@ static class OnlineChecks
                 "usage":{"prompt_tokens":107,"completion_tokens":512,"completion_tokens_details":{"reasoning_tokens":512}}}
                 """)};
             if (Mode=="redirect") return new(HttpStatusCode.Redirect){Content=new StringContent(secret)};
+            if (Mode=="transport") throw new HttpRequestException(HttpRequestError.ConnectionError,secret);
             if (Mode=="timeout") throw new OperationCanceledException();
             if (Large)
             {
@@ -49,6 +50,11 @@ static class OnlineChecks
             }
             if (Mode=="stream")
                 return new(HttpStatusCode.OK){Content=new StringContent("""
+                    : keep-alive
+                    event: message
+                    id: 1
+                    data:
+
                     data: {"choices":[{"delta":{"content":"O"}}]}
 
                     data: {"choices":[{"delta":{"content":"K"},"finish_reason":"stop"}]}
@@ -144,6 +150,21 @@ static class OnlineChecks
         wire.Mode="chat";
         var chat=Next();
         check(chat.Messages.Length==2,"probe excluded from conversation");
+        foreach(var (code,name,low,high) in new[]{
+            ("gemini","gemini-4-neon","low","high"),("gemini","gemini-2.5-flash","none","high"),
+            ("openai","gpt-5.1","none","high"),("grok","grok-4.3","none","high"),
+            ("kimi","kimi-k3","low","high"),("deepseek","deepseek-pro","disabled","enabled"),
+            ("openai","unknown","","")})
+        foreach(bool enabled in new[]{false,true})
+        {
+            var address=ProviderDirectory.Presets.Single(p=>p.Code==code).Address;
+            using var req=OnlineCompletions.Create(chat with {Address=address,Target=new(provider.Id,name),
+                Input=chat.Input with {Thinking=enabled}});
+            var payload=JsonSerializer.Deserialize<JsonElement>(await req.Content!.ReadAsStringAsync());
+            var value=payload.TryGetProperty("thinking",out var toggle)?toggle.GetProperty("type").GetString():
+                payload.TryGetProperty("reasoning_effort",out var effort)?effort.GetString():"";
+            check(value==(enabled?high:low),"thinking mapping "+name+" "+enabled);
+        }
         gateway.Start(chat.Quote.Request.Id,true);
         await gateway.WaitAsync();
         check(wire.RequestsValid && gateway.Read().Turn?.State=="completed","real transport chat with fake response");
@@ -163,7 +184,7 @@ static class OnlineChecks
         await gateway.WaitAsync();
         check(gateway.Read() is {Turn.State:"draft",Turn.Reply:"OK",BillingState:"settled",Amount:>0},
             "truncated output keeps draft and settles returned usage");
-        foreach (string mode in new[]{"redirect","missing","leak","timeout"})
+        foreach (string mode in new[]{"redirect","missing","leak","timeout","transport"})
         {
             wire.Mode=mode;
             int before=wire.Count;
@@ -172,7 +193,7 @@ static class OnlineChecks
             await gateway.WaitAsync();
             var view=gateway.Read();
             check(wire.Count==before+1 && view.Amount==null && view.BillingState=="pending" &&
-                !JsonSerializer.Serialize(view).Contains(secret) &&
+                !JsonSerializer.Serialize(view).Contains(secret) && (mode!="transport" || view.Turn!.Notice.Contains("ConnectionError")) &&
                 (view.Turn!.State=="completed")== (mode=="missing"),"online "+mode+" no retry");
         }
         live.Configure(live.Capture().Budget with {TestLimit=0.001m});

@@ -4,7 +4,7 @@ namespace DreamFlow.Core;
 
 public record TrialTurn(Guid Id, string AgentId, Guid AgentRevision, Target Target, Guid ProviderRevision,
     string Text, string Reply, string State, string Notice, DateTimeOffset Started, bool Json,
-    Meter? Usage=null, string Outcome="成功", string? Test=null);
+    Meter? Usage=null, string Outcome="成功", string? Test=null, bool? Stream=null, bool? Thinking=null);
 public record TrialView(TrialTurn? Turn, ChatLine[] History, string? BillingState, decimal? Amount, string? Currency, long Sequence);
 
 public sealed class ModelGateway : IDisposable
@@ -230,7 +230,9 @@ public sealed class ModelGateway : IDisposable
             try
             {
                 Persist(new(id,plan.Input.AgentId,plan.Input.Revision,plan.Target,plan.Quote.ProviderRevision,
-                    plan.Input.Text,"","reserved","",DateTimeOffset.UtcNow,plan.Json,Test:plan.Quote.Request.Test));
+                    plan.Input.Text,"","reserved","",DateTimeOffset.UtcNow,plan.Json,Test:plan.Quote.Request.Test,
+                    Stream:plan.Input.Stream,Thinking:online && plan.Quote.Request.Test==null &&
+                        OnlineCompletions.ThinkingMode(plan.Address,plan.Target.Model)!="default"?plan.Input.Thinking:null));
             }
             catch { ledger.Release(id); throw; }
             history.Clear();
@@ -311,6 +313,12 @@ public sealed class ModelGateway : IDisposable
                         OperationCanceledException when stop.IsCancellationRequested => ("已取消","已停止，已保留输入和片段。"),
                         OperationCanceledException => ("超时","等待超时，结果不明，未自动重发。"),
                         CatalogError e => ("失败",e.Message),
+                        HttpRequestException e => ("结果不明",$"HTTP 请求中断（{e.HttpRequestError}），未重发，请核对用量。"),
+                        HttpIOException e => ("结果不明",$"HTTP 响应中断（{e.HttpRequestError}），未重发，请核对用量。"),
+                        EndOfStreamException => ("结果不明","流式响应提前结束，未重发，请核对用量。"),
+                        InvalidDataException or JsonException or KeyNotFoundException or IndexOutOfRangeException =>
+                            ("结果不明","响应格式异常或不完整，未重发，请核对用量。"),
+                        IOException => ("结果不明","读写中断，未重发，请核对网络、磁盘和用量。"),
                         _ => ("结果不明","生成中断，未自动重发，请核对用量。")
                     };
                     if (sent) ledger.Finish(id,outcome,null); else ledger.Release(id);

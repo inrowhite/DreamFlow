@@ -375,7 +375,10 @@ sealed class Shell : Form
         var vault=new WindowsCredentials(profile);
         var catalog=new ModelCatalog(profile,vault);
         var id=catalog.Save(new(Guid.Empty,Guid.Empty,new("离线验收","https://api.deepseek.com",[
-            new("deepseek-flash",1000000,384000,1,true,true,true,"priced","CNY",1,5,null,"")])));
+            new("deepseek-flash",1000000,384000,1,true,true,true,"priced","CNY",1,5,null,""),
+            new("unknown",8192,512,1,true,true,true,"free","CNY",null,null,null,"")])));
+        catalog.Save(new(Guid.Empty,Guid.Empty,new("离线验收二","https://generativelanguage.googleapis.com/v1beta/openai",[
+            new("gemini-4-neon",8192,512,1,true,true,true,"free","CNY",null,null,null,"")])));
         var row=catalog.List().Single(p=>p.Id==id);
         catalog.Bind(id,row.Revision,vault.Protect(row.Spec.Address,Guid.NewGuid().ToString("N")));
         await Web.ExecuteScriptAsync("""
@@ -388,7 +391,7 @@ sealed class Shell : Form
         await Web.ExecuteScriptAsync("liveField('budget-save').click()");
         await Expect("document.body.innerText.includes('已保存在线预算')","online budget saved");
         await Web.ExecuteScriptAsync("liveField('test-page').click()");
-        await Expect("liveField('live-target')?.options.length===2 && !liveField('live-target').matches(':disabled')","select explicit target");
+        await Expect("liveField('live-target')?.options.length===4 && !liveField('live-target').matches(':disabled')","select explicit target");
         await Web.ExecuteScriptAsync("liveField('live-target').selectedIndex=1;liveField('live-target').dispatchEvent(new Event('change'))");
         await Web.ExecuteScriptAsync("liveField('live-preview').click()");
         await Expect("!!liveField('live-send') && document.body.innerText.includes('Reply with only')","fixed TP preview");
@@ -409,6 +412,10 @@ sealed class Shell : Form
         await Expect("liveField('live-send') && document.body.innerText.includes('思考模式已关闭')","chat thinking preview");
         await Web.ExecuteScriptAsync("liveField('thinking').click()");
         await Expect("!liveField('live-send')","thinking change invalidates approval");
+        await Web.ExecuteScriptAsync("const switchLive=i=>{const s=liveField('live-target');s.selectedIndex=i;s.dispatchEvent(new Event('change'))};switchLive(3)");
+        await Expect("!liveField('thinking').checked && document.body.innerText.includes('增强思考')","Gemini level resets toggle");
+        await Web.ExecuteScriptAsync("switchLive(2)");
+        await Expect("liveField('thinking').disabled && document.body.innerText.includes('服务默认思考设置')","unknown model default");
         await Web.ExecuteScriptAsync("liveField('models').click()");
         await Expect("liveField('verification')?.innerText.includes('部分通过')","provider reflects TP record");
     }

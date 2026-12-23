@@ -48,9 +48,12 @@ public static class CompletionReader
         bool finished=false, incomplete=false, truncated=false;
         while (await reader.ReadLineAsync(token) is { } line)
         {
-            if (line.Length==0 || line.StartsWith(':')) continue;
+            if (string.IsNullOrWhiteSpace(line) || line.StartsWith(':') ||
+                line.StartsWith("event:",StringComparison.Ordinal) || line.StartsWith("id:",StringComparison.Ordinal) ||
+                line.StartsWith("retry:",StringComparison.Ordinal)) continue;
             if (!line.StartsWith("data:",StringComparison.Ordinal)) throw new InvalidDataException();
             var data=line[5..].Trim();
+            if (data.Length==0) continue;
             if (data=="[DONE]")
             {
                 if (!finished) throw new InvalidDataException();
