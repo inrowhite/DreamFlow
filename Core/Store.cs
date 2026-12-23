@@ -13,6 +13,8 @@ public sealed class Store(string file) : DbContext
 {
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<Setting> Settings => Set<Setting>();
+    public DbSet<ProviderRow> Providers => Set<ProviderRow>();
+    public DbSet<Charge> Charges(bool online) => Set<Charge>(online ? "OnlineCharges" : "SimulationCharges");
     public DbSet<SourceLink> Sources => Set<SourceLink>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder options) =>
@@ -27,6 +29,12 @@ public sealed class Store(string file) : DbContext
         model.Entity<Message>().HasIndex(x => x.RequestId).IsUnique();
         model.Entity<SourceLink>().HasKey(x => new { x.Target, x.SourceVersion });
         model.Entity<SourceLink>().HasIndex(x => x.SourceVersion);
+        foreach (var table in new[]{"SimulationCharges","OnlineCharges"})
+        {
+            var charges=model.SharedTypeEntity<Charge>(table).ToTable(table);
+            charges.HasKey(x=>x.Id);
+            charges.HasIndex(x=>x.Day);
+        }
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>
@@ -70,4 +78,36 @@ public sealed class WorkspaceRevision : Migration
         migration.Sql("INSERT INTO Settings(Id, Value) VALUES ('revision', '0')");
     protected override void Down(MigrationBuilder migration) =>
         migration.Sql("DELETE FROM Settings WHERE Id='revision'");
+}
+
+[DbContext(typeof(Store)), Migration("20261222000003_Providers")]
+public sealed class Providers : Migration
+{
+    protected override void Up(MigrationBuilder migration) => migration.Sql("""
+        CREATE TABLE Providers(Id TEXT PRIMARY KEY NOT NULL, Revision TEXT NOT NULL,
+            Configuration TEXT NOT NULL, Credential TEXT NULL);
+        """);
+    protected override void Down(MigrationBuilder migration) => migration.Sql("DROP TABLE Providers");
+}
+
+[DbContext(typeof(Store)), Migration("20261222000004_Charges")]
+public sealed class Charges : Migration
+{
+    protected override void Up(MigrationBuilder migration) => migration.Sql("""
+        CREATE TABLE SimulationCharges(Id TEXT PRIMARY KEY NOT NULL, Day TEXT NOT NULL, Snapshot TEXT NOT NULL,
+            State TEXT NOT NULL, Outcome TEXT NOT NULL, Usage TEXT NULL, Amount TEXT NULL, DurationMs INTEGER NULL);
+        CREATE INDEX IX_SimulationCharges_Day ON SimulationCharges(Day);
+        """);
+    protected override void Down(MigrationBuilder migration) => migration.Sql("DROP TABLE SimulationCharges");
+}
+
+[DbContext(typeof(Store)), Migration("20261222000005_OnlineCharges")]
+public sealed class OnlineCharges : Migration
+{
+    protected override void Up(MigrationBuilder migration) => migration.Sql("""
+        CREATE TABLE OnlineCharges(Id TEXT PRIMARY KEY NOT NULL, Day TEXT NOT NULL, Snapshot TEXT NOT NULL,
+            State TEXT NOT NULL, Outcome TEXT NOT NULL, Usage TEXT NULL, Amount TEXT NULL, DurationMs INTEGER NULL);
+        CREATE INDEX IX_OnlineCharges_Day ON OnlineCharges(Day);
+        """);
+    protected override void Down(MigrationBuilder migration) => migration.Sql("DROP TABLE OnlineCharges");
 }

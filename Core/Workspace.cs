@@ -10,7 +10,7 @@ public record Workspace(long Revision, JsonElement? State, Guid OperationId = de
 
     public static Workspace Read(Profile profile)
     {
-        lock (Backup.Gate)
+        lock (Writes.Gate)
         {
             using var store = new Store(profile.Database);
             string? json = store.Settings.Find("workspace")?.Value;
@@ -28,10 +28,8 @@ public record Workspace(long Revision, JsonElement? State, Guid OperationId = de
 
     public bool Save(Profile profile)
     {
-        lock (Backup.Gate)
+        return Writes.Run(profile, store =>
         {
-            using var store = new Store(profile.Database);
-            using var tx = store.Database.BeginTransaction();
             if (State is not { ValueKind: JsonValueKind.Object }) return false;
             var current = RevisionOf(store);
             if (OperationId != Guid.Empty && store.Settings.Find("lastOperation")?.Value == OperationId.ToString())
@@ -42,10 +40,8 @@ public record Workspace(long Revision, JsonElement? State, Guid OperationId = de
             Write(store, "lastOperation", OperationId.ToString());
             Write(store, "workspace", State.Value.GetRawText());
             Write(store, "revision", (Revision + 1).ToString());
-            store.SaveChanges();
-            tx.Commit();
             return true;
-        }
+        });
     }
 
     public static void Write(Store store, string id, string value)

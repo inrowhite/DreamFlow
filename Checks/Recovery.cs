@@ -74,7 +74,7 @@ static class Recovery
         Store.Initialize(restored);
         using var recovered = new Store(restored.Database);
         check(recovered.Messages.Count() == 7 && File.ReadAllText(file) == "示例资源" &&
-            recovered.Database.GetAppliedMigrations().Count() == 2, "upgrade restored copy");
+            recovered.Database.GetAppliedMigrations().SequenceEqual(recovered.Database.GetMigrations()), "upgrade restored copy");
         var manual = Backup.Create(profile);
         File.AppendAllText(Path.Combine(manual, "Resources", "cover.txt"), "changed");
         try { Backup.Verify(manual); throw new Exception("hash"); }

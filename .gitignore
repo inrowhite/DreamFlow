@@ -17,6 +17,9 @@ artifacts/
 *.key
 data/
 private/
+Credentials/
+Temp/trial.json*
+Temp/online-trial.json*
 backups/
 logs/
 resources/

@@ -9,8 +9,15 @@ try {
     dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -o $stage
     if ($LASTEXITCODE) { throw '发布失败' }
     Copy-Item portable.md $stage
-    $process = Start-Process -FilePath "$stage/DreamFlow.exe" -ArgumentList '--smoke' -WindowStyle Hidden -Wait -PassThru
-    if ($process.ExitCode) { throw '便携版启动验证失败' }
+    $report = Join-Path (Split-Path $stage) 'smoke.log'
+    $errors = Join-Path (Split-Path $stage) 'smoke-errors.log'
+    $process = Start-Process -FilePath "$stage/DreamFlow.exe" -ArgumentList '--smoke' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $errors
+    if ($process.ExitCode) {
+        Get-Content $report -Tail 6
+        Get-Content $errors -Tail 6
+        throw "便携版启动验证失败，退出码 $($process.ExitCode)。详见 $report 和 $errors"
+    }
+    Write-Output "便携版启动验证通过，报告位于 $report"
     Compress-Archive -Path $stage -DestinationPath "$target.zip" -Force
     Get-FileHash "$target.zip"
 }

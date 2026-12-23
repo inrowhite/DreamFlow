@@ -1,0 +1,77 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+
+namespace DreamFlow.Core;
+
+public record Completion(string Text, Meter? Usage, bool Done, bool Incomplete=false, bool Truncated=false);
+public interface ICompletions
+{
+    IAsyncEnumerable<Completion> Read(TrialPreview plan, CancellationToken token);
+}
+
+// 故障注入只作用于内存响应。这里不持有 HttpClient、凭据或可访问的服务地址。
+public sealed class MockCompletions : ICompletions
+{
+    static string Reply(TrialPreview p)
+    {
+        var text=p.Input.AgentId switch
+        {
+            "world" => "山中有一座听雨阁。每逢晨钟，阁前的云海就会显出一条只存在一炷香的石径。",
+            "character" => "她说话很轻，遇事总先替旁人留一条退路。真正让她犹豫的，是有人愿意留下来等她。",
+            "plan" => "一、夜雨封山。二、旧约将至，两人在山门重逢。三、晨光照出石阶上的第三行脚印。",
+            "author" => "雨停时，檐下还剩一滴水。她伸手去接，远处的钟声恰好落进掌心。",
+            "scene" => "风从山口穿过，拂开了竹帘。案上两盏茶，一盏尚温，一盏已经凉透。",
+            "editor" => "建议把时间线索提前到人物动身之前，再用一处具体动作交代她为何决定赴约。",
+            "director" => "晨雾遮住山路，赴约者可以留在原地等候，也可以循钟声寻找另一条上山的路。",
+            "memory" => "来源：本次试运行。已知：用户提出了新的请求。待确认：后续安排尚未成为正式经历。",
+            "actor" when p.Messages[0].Content.Contains("卯时") => "沈清霜：卯时在山门见。山路湿滑，你带上灯，我来备茶。",
+            _ => "这是一段隔离的模拟回复。你可以继续追问，或调整模板后重新预览。"
+        };
+        if (p.Messages.Length>2) text="接着上一轮，"+text;
+        if (p.Input.Scenario=="invalid") return p.Json?"{\"wrong\":1}":" ";
+        while (text.Length>0 && Agents.Tokens(p.Json?JsonSerializer.Serialize(new { text }):text)>p.Quote.Request.Output)
+            text=text[..^1];
+        return p.Json?JsonSerializer.Serialize(new { text }):text;
+    }
+
+    public async IAsyncEnumerable<Completion> Read(TrialPreview plan,[EnumeratorCancellation] CancellationToken token)
+    {
+        var scenario=plan.Input.Scenario;
+        if (scenario=="timeout") await Task.Delay(Timeout.Infinite,token);
+        if (scenario=="refuse") throw new CatalogError("模拟服务拒绝了请求。");
+        if (scenario=="limit") throw new CatalogError("模拟服务限流，请稍后手动重试。");
+        var text=Reply(plan);
+        var usage=scenario=="missing"?null:new { prompt_tokens=plan.Quote.Request.Input,
+            completion_tokens=Agents.Tokens(text), prompt_tokens_details=new { cached_tokens=0 } };
+        using var wire=new StringWriter();
+        if (!plan.Input.Stream)
+        {
+            if (scenario=="disconnect") throw new IOException();
+            wire.Write(JsonSerializer.Serialize(new { choices=new[] { new { message=new { content=text }, finish_reason="stop" } }, usage }));
+        }
+        else
+        {
+            for (int i=0;i<text.Length;i+=3)
+            {
+                var content=text.Substring(i,Math.Min(3,text.Length-i));
+                wire.WriteLine("data: "+JsonSerializer.Serialize(new { choices=new[] { new { delta=new { content } } } }));
+                wire.WriteLine();
+                if (scenario=="disconnect") break;
+            }
+            if (scenario!="disconnect")
+            {
+                wire.WriteLine("data: "+JsonSerializer.Serialize(new { choices=new[] { new { finish_reason="stop" } } }));
+                wire.WriteLine();
+                wire.WriteLine("data: "+JsonSerializer.Serialize(new { choices=Array.Empty<object>(), usage }));
+                wire.WriteLine();
+                wire.WriteLine("data: [DONE]");
+            }
+        }
+        using var reader=new StringReader(wire.ToString());
+        await foreach (var part in CompletionReader.Parse(reader,plan.Input.Stream,token))
+        {
+            if (!part.Done) await Task.Delay(85,token);
+            yield return part;
+        }
+    }
+}

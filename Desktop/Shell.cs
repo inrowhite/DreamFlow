@@ -67,7 +67,9 @@ sealed class Shell : Form
         menu.Items.Add("今日用量", null, async (_, _) =>
         {
             await RestoreWindow();
-            MessageBox.Show(this, "尚未接入模型，今日无调用。", "今日用量");
+            var totals = new Billing(profile).Current().Today;
+            var live = new Billing(profile,online:true).Current().Today;
+            MessageBox.Show(this, $"在线 {live.Tokens} Token，待结算 {live.Pending} 笔。\n模拟 {totals.Tokens} Token，待结算 {totals.Pending} 笔。", "今日用量");
         });
         menu.Items.Add("完全退出", null, async (_, _) => await LeaveWindow(true));
         tray = new NotifyIcon { Icon = SystemIcons.Application, Text = Text, ContextMenuStrip = menu, Visible = true };
@@ -120,13 +122,12 @@ sealed class Shell : Form
                 if (!saved) throw new IOException();
             }
             var rect = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
-            lock (Backup.Gate)
+            Writes.Run(profile, db =>
             {
-                using var db = new Store(profile.Database);
                 Workspace.Write(db, "window", JsonSerializer.Serialize(new Placement(
                     rect.X, rect.Y, rect.Width, rect.Height, maximized)));
-                db.SaveChanges();
-            }
+                return true;
+            });
             journal.Flush(TimeSpan.FromSeconds(1));
             if (quit) { Stop(); return; }
             Web.Visible = false;
@@ -220,6 +221,196 @@ sealed class Shell : Form
         await LeaveWindow(true);
     }
 
+    async Task VerifyProviders()
+    {
+        await Expect("document.querySelector('.providers fieldset')?.disabled===false", "catalog ready");
+        await Web.ExecuteScriptAsync("""
+            const field = name=>document.querySelector('[data-'+name+']');
+            const fill = (name,value)=>{const input=field(name); input.value=value;input.dispatchEvent(new Event('input'))};
+            fill('name','本机模拟');fill('address','https://example.com/v1?invalid=1')
+            """);
+        await Web.ExecuteScriptAsync("field('save').click()");
+        await Expect("document.body.innerText.includes('HTTPS 服务根地址')", "invalid provider feedback");
+        await Web.ExecuteScriptAsync("fill('address','https://example.com/v1');field('add').click()");
+        await Web.ExecuteScriptAsync("fill('model','demo')");
+        await Web.ExecuteScriptAsync("field('save').click()");
+        await Expect("document.body.innerText.includes('配置已保存到本机')", "save provider");
+        await Web.ExecuteScriptAsync("field('simulate').click()");
+        await Expect("document.body.innerText.includes('未联网，实际能力未验证')", "simulation only");
+        await Web.ExecuteScriptAsync("field('key').click()");
+        await Expect("document.body.innerText.includes('本机已配置凭据')", "native credential dialog");
+        var vault = new WindowsCredentials(profile);
+        var catalog = new ModelCatalog(profile, vault);
+        var provider = catalog.List().Single();
+        var key = Guid.Empty;
+        using (var db = new Store(profile.Database)) key = db.Providers.Single().Credential!.Value;
+        if (!provider.Configured || vault.Available(key, "https://other.example/v1")) throw new InvalidOperationException();
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
+        {
+            using var file = File.Open(path + ".providers.png", FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+        }
+        var copy = Backup.Create(profile);
+        vault.VerifyIsolation(key, provider.Spec.Address, JsonSerializer.Serialize(provider) +
+            await Web.ExecuteScriptAsync("document.documentElement.outerHTML"));
+        Console.WriteLine("PASS credential isolation");
+        if (new ModelCatalog(new Profile(copy), new WindowsCredentials(new Profile(copy))).List().Single().Configured)
+            throw new InvalidOperationException();
+        await Web.ExecuteScriptAsync("field('key').click()");
+        await Expect("document.body.innerText.includes('已保存本机凭据') && !field('key').matches(':disabled')", "replace credential");
+        if (vault.Available(key,provider.Spec.Address)) throw new InvalidOperationException();
+        await Web.ExecuteScriptAsync("fill('address','https://example.org/v1')");
+        await Expect("document.body.innerText.includes('移除旧凭据')", "address warning");
+        await Web.ExecuteScriptAsync("field('save').click()");
+        await Expect("document.body.innerText.includes('未配置凭据') && !field('delete').matches(':disabled')", "credential reset");
+        await Web.ExecuteScriptAsync("field('delete').click()");
+        await Web.ExecuteScriptAsync("field('confirm').click()");
+        await Expect("document.body.innerText.includes('已删除供应商')", "delete provider");
+        await Expect("document.querySelectorAll('[data-preset]').length===5","preset list");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-preset=gemini]').click()");
+        await Expect("document.querySelectorAll('.matches input').length===2 && !field('address')","native preset discovery");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string screenshot)
+        {
+            await Task.Delay(180);
+            using var file = File.Open(screenshot + ".directory.png",FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+        }
+        await Web.ExecuteScriptAsync("fill('filter','demo-b')");
+        await Expect("document.querySelectorAll('.matches input').length===1","filter models");
+        await Web.ExecuteScriptAsync("document.querySelector('.matches input').click()");
+        await Web.ExecuteScriptAsync("field('import').click()");
+        await Expect("field('model')?.value==='demo-b' && !field('fetch').matches(':disabled')","save selected model");
+        await Web.ExecuteScriptAsync("field('fetch').click()");
+        await Expect("document.querySelectorAll('.matches input:disabled').length===1","preserve imported model");
+        await Web.ExecuteScriptAsync("field('delete').click()");
+        await Web.ExecuteScriptAsync("field('confirm').click()");
+        await Expect("document.body.innerText.includes('已删除供应商') && !!field('address')","remove preset configuration");
+    }
+
+    async Task VerifyBilling()
+    {
+        await Web.ExecuteScriptAsync("field('billing').click()");
+        await Expect("!!field('preview') && document.body.innerText.includes('暂无对应流水')", "empty simulation ledger");
+        await Web.ExecuteScriptAsync("fill('reminder','0.01')");
+        await Web.ExecuteScriptAsync("field('budget-save').click()");
+        await Expect("document.body.innerText.includes('已保存模拟预算')", "save simulation budget");
+        await Web.ExecuteScriptAsync("field('preview').click()");
+        await Expect("field('submit')?.innerText.includes('确认费用')", "over threshold");
+        await Web.ExecuteScriptAsync("field('cancel').click()");
+        await Expect("!field('entry') && !field('quote')", "cancel without reservation");
+        await Web.ExecuteScriptAsync("field('scenario').value='timeout';field('scenario').dispatchEvent(new Event('change'));field('preview').click()");
+        await Expect("!!field('submit')", "preview timeout");
+        await Web.ExecuteScriptAsync("field('submit').click()");
+        await Expect("field('entry')?.innerText.includes('超时 · 未结算')", "timeout pending");
+        await Web.ExecuteScriptAsync("field('review').click()");
+        await Web.ExecuteScriptAsync("fill('actual','200');field('settle').click()");
+        await Expect("field('entry')?.innerText.includes('超时 · 已结算') && field('entry').innerText.includes('0.02')", "manual settlement");
+        await Web.ExecuteScriptAsync("fill('daily','0.025')");
+        await Web.ExecuteScriptAsync("field('budget-save').click()");
+        await Expect("document.body.innerText.includes('已保存模拟预算')", "new daily limit");
+        await Web.ExecuteScriptAsync("field('preview').click()");
+        await Expect("!!field('submit')", "preview over budget");
+        await Web.ExecuteScriptAsync("field('submit').click()");
+        await Expect("document.body.innerText.includes('每日硬预算不足') && document.querySelectorAll('[data-entry]').length===1", "hard limit after confirmation");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
+        {
+            await Web.ExecuteScriptAsync("document.querySelector('main').scrollTop=0");
+            await Task.Delay(200);
+            using var file = File.Open(path + ".billing.png", FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
+        }
+    }
+
+    async Task VerifyTrial()
+    {
+        await Web.ExecuteScriptAsync("fill('daily','2')");
+        await Web.ExecuteScriptAsync("field('budget-save').click()");
+        await Expect("document.body.innerText.includes('已保存模拟预算')","restore demo budget");
+        await Web.ExecuteScriptAsync("field('agents').click()");
+        await Expect("field('agent')?.options.length===9 && field('agent').value==='actor'","agent presets");
+        await Web.ExecuteScriptAsync("field('copy').click()");
+        await Web.ExecuteScriptAsync("fill('agent-name','试聊助手');field('agent-save').click()");
+        await Expect("field('agent')?.options.length===10 && document.body.innerText.includes('Agent 设置已保存')","copy and save agent");
+        await Web.ExecuteScriptAsync("field('edit').click()");
+        await Web.ExecuteScriptAsync("field('plan').click()");
+        await Expect("field('request')?.innerText.includes('九州仙途') && field('send').innerText.includes('确认费用')","preview and price");
+        await Web.ExecuteScriptAsync("field('send').click()");
+        await Expect("field('reply')?.innerText.includes('隔离') && !!field('stop')","streamed segment");
+        await Web.ExecuteScriptAsync("field('stop').click()");
+        await Expect("field('turn')?.innerText.includes('已停止') && field('turn').innerText.includes('未结算')","stop and retain");
+        await Web.ExecuteScriptAsync("field('clear').click()");
+        await Expect("!field('turn') && !field('agent').matches(':disabled')","clear trial");
+        await Web.ExecuteScriptAsync("field('agent').value='actor';field('agent').dispatchEvent(new Event('change'));fill('question','明日几时动身？')");
+        await Web.ExecuteScriptAsync("field('plan').click()");
+        await Expect("!!field('send')","actor preview");
+        await Web.ExecuteScriptAsync("field('send').click()");
+        await Expect("!!field('stop')","started actor");
+        await Web.ExecuteScriptAsync("field('storage').click()");
+        await Task.Delay(220);
+        await Web.ExecuteScriptAsync("field('agents').click()");
+        await Expect("field('turn')?.innerText.includes('已结算') && field('reply').innerText.includes('卯时')","trial reattach");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
+        {
+            await Web.ExecuteScriptAsync("document.querySelector('main').scrollTop=0");
+            await Task.Delay(220);
+            using var file = File.Open(path + ".trial.png", FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+        }
+        await Web.ExecuteScriptAsync("fill('question','然后呢？')");
+        await Web.ExecuteScriptAsync("field('plan').click()");
+        await Expect("field('request')?.innerText.includes('明日几时动身') && field('request').innerText.includes('然后呢')","multi turn preview");
+        int before=new Billing(profile).Capture().Entries.Length;
+        await Web.ExecuteScriptAsync("field('send').click()");
+        await Expect("!!field('stop') && field('reply').innerText.includes('接着')","stream before browser recovery");
+        await RecoverBrowser();
+        await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[5].click()");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-agents]').click()");
+        await Expect("document.querySelector('[data-turn]')?.innerText.includes('已结算') && document.querySelector('[data-reply]').innerText.includes('接着上一轮')","recover active stream");
+        if (new Billing(profile).Capture().Entries.Length!=before+1) throw new InvalidOperationException();
+        Console.WriteLine("PASS no second attempt after replacement");
+    }
+
+    async Task VerifyOnline()
+    {
+        var vault=new WindowsCredentials(profile);
+        var catalog=new ModelCatalog(profile,vault);
+        var id=catalog.Save(new(Guid.Empty,Guid.Empty,new("离线验收","https://api.deepseek.com",[
+            new("deepseek-flash",1000000,384000,1,true,true,true,"priced","CNY",1,5,null,"")])));
+        var row=catalog.List().Single(p=>p.Id==id);
+        catalog.Bind(id,row.Revision,vault.Protect(row.Spec.Address,Guid.NewGuid().ToString("N")));
+        await Web.ExecuteScriptAsync("""
+            const liveField = n=>document.querySelector('[data-'+n+']');
+            const setLive = (n,v)=>{const el=liveField(n);el.value=v;el.dispatchEvent(new Event('input'))};
+            liveField('online').click()
+            """);
+        await Expect("liveField('test-limit')?.value==='0' && liveField('daily').value==='0'","online budgets start at zero");
+        await Web.ExecuteScriptAsync("setLive('daily','1');setLive('monthly','2');setLive('test-limit','0.1')");
+        await Web.ExecuteScriptAsync("liveField('budget-save').click()");
+        await Expect("document.body.innerText.includes('已保存在线预算')","online budget saved");
+        await Web.ExecuteScriptAsync("liveField('test-page').click()");
+        await Expect("liveField('live-target')?.options.length===2 && !liveField('live-target').matches(':disabled')","select explicit target");
+        await Web.ExecuteScriptAsync("liveField('live-target').selectedIndex=1;liveField('live-target').dispatchEvent(new Event('change'))");
+        await Web.ExecuteScriptAsync("liveField('live-preview').click()");
+        await Expect("!!liveField('live-send') && document.body.innerText.includes('Reply with only')","fixed TP preview");
+        if (new Billing(profile,online:true).Capture().Entries.Length!=0) throw new InvalidOperationException();
+        await Web.ExecuteScriptAsync("liveField('live-send').click()");
+        await Expect("liveField('online-result')?.innerText.includes('已结算') && document.body.innerText.includes('已返回')","TP response and usage via offline handler");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
+        {
+            await Web.ExecuteScriptAsync("document.querySelector('main').scrollTop=0");
+            await Task.Delay(180);
+            using var file = File.Open(path+".online.png",FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+        }
+        await Web.ExecuteScriptAsync("liveField('chat-page').click()");
+        await Expect("liveField('thinking') && !liveField('thinking').checked && !liveField('thinking').matches(':disabled') && document.body.innerText.includes('模型上限 384000')","DeepSeek chat limits and default");
+        await Web.ExecuteScriptAsync("setLive('chat-question','测试')");
+        await Web.ExecuteScriptAsync("liveField('live-preview').click()");
+        await Expect("liveField('live-send') && document.body.innerText.includes('思考模式已关闭')","chat thinking preview");
+        await Web.ExecuteScriptAsync("liveField('thinking').click()");
+        await Expect("!liveField('live-send')","thinking change invalidates approval");
+    }
+
     public async Task Exercise()
     {
         await Expect("document.body.innerText.includes('已恢复可用草稿')", "malformed layout fallback");
@@ -259,6 +450,12 @@ sealed class Shell : Form
                 await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, file);
             }
         }
+        await VerifyProviders();
+        await VerifyBilling();
+        await VerifyTrial();
+        await VerifyOnline();
+        await Web.ExecuteScriptAsync("const pick=(i,v)=>{const s=document.querySelectorAll('select')[i];s.value=v;s.dispatchEvent(new Event('change'))}");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-storage]').click()");
         await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");
         await Expect("document.body.innerText.includes('空间不足')", "backup disk feedback");
         await Web.ExecuteScriptAsync("document.querySelector('[data-backup]').click()");

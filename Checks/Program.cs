@@ -65,6 +65,11 @@ try
     }
     Store.Initialize(profile);
     Recovery.Run(profile, Check);
+    CatalogChecks.Run(profile, Check);
+    await DirectoryChecks.Run(profile, Check);
+    BillingChecks.Run(profile, Check);
+    await GatewayChecks.Run(profile, Check);
+    await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };
     Check(first.Save(profile) && !first.Save(profile), "stale workspace rejected");
     var op = first with { Revision = first.Revision + 1, OperationId = Guid.NewGuid() };

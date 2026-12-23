@@ -24,6 +24,15 @@ p { line-height:1.8; margin:6px 0 16px }
 .empty img { width:min(360px,80%); margin-bottom:6px }
 footer { border-top:1px solid #303441; font-size:13px }
 .settings { max-width:670px; margin:32px 0; overflow-wrap:anywhere }
+.preferences { display:grid; grid-template-columns:166px minmax(0,1fr); gap:28px; container-type:inline-size }
+.sections { padding:22px 14px 0 0; border-right:1px solid #303441 }
+.sections button { width:100%; margin-bottom:6px; padding:12px; color:#c4c9d8 }
+.sections [aria-pressed=true] { background:#3d3457; color:#ebe3ff }
+@media(max-width:1150px) {
+  .preferences { display:block }
+  .sections { display:flex; border:0; padding-top:10px }
+  .sections button { width:auto }
+}
 code { display:block; padding:14px; background:#1d212c; margin-bottom:18px; user-select:all; border-radius:6px }
 [role=alert] { color:#fbbf75 }
 

@@ -53,6 +53,8 @@ static class Program
             catch (IOException) { }
         }
         Store.Initialize(profile);
+        new Billing(profile).Recover();
+        new Billing(profile,online:true).Recover();
         if (smoke && !restart)
         {
             using var seed = new Store(profile.Database);
@@ -89,6 +91,18 @@ static class Program
             {
                 if (web != window.Web || e.Source != home.AbsoluteUri) return;
                 if (e.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
+                else if (e.WebMessageAsJson.StartsWith("\"credential:"))
+                {
+                    string command = e.TryGetWebMessageAsString();
+                    window.BeginInvoke(async () =>
+                    {
+                        if (web != window.Web || web.IsDisposed) return;
+                        var result = await CredentialDialog.Edit(window, profile, command, smoke);
+                        if (web != window.Web || web.IsDisposed) return;
+                        try { core.PostWebMessageAsJson(System.Text.Json.JsonSerializer.Serialize(result, System.Text.Json.JsonSerializerOptions.Web)); }
+                        catch (InvalidOperationException) { /* 页面重建后重新读取配置。 */ }
+                    });
+                }
                 else window.Receive(e.WebMessageAsJson);
             };
             core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);

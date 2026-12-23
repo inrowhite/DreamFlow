@@ -16,6 +16,18 @@ sealed class Changes : Hub { }
 sealed class LocalServer : IDisposable
 {
     readonly WebApplication app;
+    readonly ModelGateway gateway;
+    readonly ModelGateway online;
+    sealed class SmokeResponse : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
+        {
+            if (request.RequestUri?.Host!="api.deepseek.com") throw new InvalidOperationException();
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content=new StringContent(
+                """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2}}""") });
+        }
+    }
+    record TrialCommand(Guid Id, bool Confirmed = false);
     readonly Profile profile;
     public Uri Home { get; }
     public const string Header = "X-DreamFlow-Session";
@@ -53,6 +65,48 @@ sealed class LocalServer : IDisposable
             return Results.Ok(new { removed = true });
         });
         app.MapGet("/api/workspace", () => Workspace.Read(profile));
+        var catalog = new ModelCatalog(profile, new WindowsCredentials(profile));
+        BillingApi.Map(app, profile);
+        var agents = new Agents(profile);
+        var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
+        gateway = new ModelGateway(profile, new MockCompletions(), () => hub.Clients.All.SendAsync("trial"));
+        var vault=new WindowsCredentials(profile);
+        online=new ModelGateway(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null),
+            ()=>hub.Clients.All.SendAsync("onlineTrial"));
+        MapTrial("/api/online/trial",online);
+        app.MapGet("/api/agents", agents.Read);
+        app.MapPost("/api/agents", (AgentEdit edit) => agents.Edit(edit));
+        MapTrial("/api/trial",gateway);
+        void MapTrial(string path,ModelGateway active)
+        {
+            app.MapGet(path,active.Read);
+            app.MapPost(path+"/preview",(TrialInput input)=>active.Preview(input));
+            app.MapPost(path+"/start",(TrialCommand command)=>{
+                active.Start(command.Id,command.Confirmed);
+                return active.Read();
+            });
+            app.MapPost(path+"/stop",(TrialCommand command)=>{
+                active.Stop(command.Id);
+                return active.Read();
+            });
+            app.MapPost(path+"/clear",(TrialCommand command)=>{
+                active.Clear(command.Id);
+                return active.Read();
+            });
+        }
+        app.MapGet("/api/providers", catalog.List);
+        app.MapGet("/api/providers/presets", () => ProviderDirectory.Presets);
+        app.MapPost("/api/providers", (ProviderChange change) => new { id = catalog.Save(change) });
+        app.MapPost("/api/providers/delete", (ProviderChange change) =>
+        {
+            catalog.Delete(change.Id, change.Revision);
+            return Results.Ok(new { removed = true });
+        });
+        app.MapPost("/api/providers/simulate", async (ProviderChange change, CancellationToken token) =>
+        {
+            var models = catalog.Models(change.Id, change.Revision);
+            return new { message = await SimulatedProbe.Run(models, token) };
+        });
         app.MapPost("/api/workspace", async (Workspace update, IHubContext<Changes> hub) =>
         {
             if (update.OperationId == Guid.Empty) return Results.BadRequest(new { error = "缺少保存标识。" });
@@ -95,6 +149,11 @@ sealed class LocalServer : IDisposable
             return;
         }
         try { await next(context); }
+        catch (CatalogError error) when (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = 400;
+            await context.Response.WriteAsJsonAsync(new { error = error.Message });
+        }
         catch (Exception error) when (BackupSpaceException.Matches(error) && !context.Response.HasStarted)
         {
             context.Response.StatusCode = 507;
@@ -141,6 +200,8 @@ sealed class LocalServer : IDisposable
 
     public void Dispose()
     {
+        gateway.Dispose();
+        online.Dispose();
         app.StopAsync().GetAwaiter().GetResult();
         app.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }

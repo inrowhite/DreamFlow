@@ -6,6 +6,10 @@ import { NConfigProvider, darkTheme, NButton } from 'naive-ui'
 import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, Coins, CircleCheck, Activity } from '@lucide/vue'
 import { api, directory, connected, problem } from './service'
 import './style.css'
+import Providers from './Providers.vue'
+import Billing from './Billing.vue'
+import Agents from './Agents.vue'
+import Online from './Online.vue'
 
 const pages = [
   ['世界', '我的世界', '还没有世界', '世界与分支管理将在后续版本开放。'],
@@ -24,7 +28,7 @@ function launch(i:number) {
   ui.welcome = false
   open(i)
   if (i !== 5) ui.panel = true
-  else popup.value = '模型配置暂未开放'
+  else { ui.panel = false; section.value = 'models' }
 }
 function find() {
   const input = editor.value
@@ -74,6 +78,7 @@ watch(popup, value => {
 }, {flush:'post'})
 
 const feedback = ref('')
+const section = ref('models')
 const busy = ref(false)
 async function backup() {
   if (!await flush()) { feedback.value='请先重试保存草稿'; return }
@@ -128,18 +133,31 @@ async function backup() {
           </label>
           <button @click="discard(copy.id)">已核对，移除此副本</button>
         </details>
-        <section v-if="ui.active===5" class="settings">
+        <div v-if="ui.active===5" class="preferences">
+          <div class="sections">
+            <button data-models :aria-pressed="section==='models'" @click="section='models'"><Settings/>模型供应商</button>
+            <button data-agents :aria-pressed="section==='agents'" @click="section='agents'"><Feather/>Agent 与试聊</button>
+            <button data-billing :aria-pressed="section==='billing'" @click="section='billing'"><Coins/>用量与预算</button>
+            <button data-online :aria-pressed="section==='online'" @click="section='online'"><Globe/>在线调用</button>
+            <button data-storage :aria-pressed="section==='storage'" @click="section='storage'"><Archive/>数据与备份</button>
+          </div>
+          <Providers v-show="section==='models'"/>
+          <Agents v-if="section==='agents'"/>
+          <Billing v-if="section==='billing'"/>
+          <Online v-if="section==='online'"/>
+          <section v-show="section==='storage'" class="settings">
           <h2><Archive/>{{ page[2] }}</h2>
           <p>{{ page[3] }}</p>
           <p>数据目录</p><code>{{ directory }}</code>
           <n-button data-backup type="primary" :loading="busy" :disabled="!connected" @click="backup">立即备份</n-button>
           <p role="status">{{ feedback }}</p>
-        </section>
+          </section>
+        </div>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <template v-if="ui.active===0 && ui.welcome">
             <h2>从一个想法开始</h2>
-            <p>选择方向，用随手记留下灵感。当前版本仅支持本地草稿和备份。</p>
+            <p>用随手记留下灵感，或在设置中配置模型并进行本地模拟。</p>
             <div class="guide">
               <button v-for="id in [1,2,3,0,5]" :key="id" @click="launch(id)"><component :is="icons[id]"/>{{ guide[id] }}</button>
             </div>
@@ -167,7 +185,7 @@ async function backup() {
       </aside>
       </div>
       <footer>
-        <button @click="popup='今日费用'"><Coins/>今日无调用</button>
+        <button @click="open(5);section='billing';ui.panel=false"><Coins/>模拟账本</button>
         <button @click="saveState.includes('失败') ? flush() : popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
         <span>{{ connected ? '本机服务已连接' : '连接已断开' }}</span>
       </footer>
@@ -180,8 +198,6 @@ async function backup() {
             <p>故事时间未启用 · 主动消息 0 条 · 后台请求 0 次</p>
           </template>
           <p v-if="popup==='保存详情'">{{ saveState }}。数据仅保存在本机，可在设置中手动备份。</p>
-          <p v-else-if="popup==='模型配置暂未开放'">模型配置将在下一试用节点开放，你仍可使用本地随手记。</p>
-          <p v-else>尚未接入模型，今天没有产生费用。</p>
         </section>
       </dialog>
     </div>

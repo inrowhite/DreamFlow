@@ -7,7 +7,6 @@ namespace DreamFlow.Core;
 
 public static class Backup
 {
-    public static readonly object Gate = new();
     record Entry(string Path, long Length, string Hash);
     record Manifest(int Format, string[] Migrations, Entry[] Files);
 
@@ -70,7 +69,7 @@ public static class Backup
 
     public static string Create(Profile profile, Action<string>? stage = null, long? availableBytes = null)
     {
-        lock (Gate)
+        lock (Writes.Gate)
         {
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
             string final = Path.Combine(profile.Root, "Backups", name);
