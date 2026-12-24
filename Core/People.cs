@@ -161,9 +161,17 @@ public sealed class People(Profile profile)
                 return card.Id;
             case "profile":
                 if (cmd.Picture!=null) Visuals.SetPicture(db,cmd.Picture);
-                Workspace.Write(db, UserKey, JsonSerializer.Serialize(new UserProfile(Name(cmd.Name), Text(cmd.Text))));
+                var previousProfile=db.Settings.Find(UserKey) is {} saved
+                    ? JsonSerializer.Deserialize<UserProfile>(saved.Value)! : new UserProfile("我","");
+                var updatedProfile=new UserProfile(Name(cmd.Name),Text(cmd.Text));
+                Workspace.Write(db, UserKey, JsonSerializer.Serialize(updatedProfile));
                 foreach (var user in db.Instances.Where(i => i.CardRevisionId == null && (i.Alias == null || i.Notes == null)).ToArray())
-                    db.Entry(user).CurrentValues.SetValues(user with { Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid() });
+                {
+                    var changed=user.Alias==null && previousProfile.Nickname!=updatedProfile.Nickname ||
+                        user.Notes==null && previousProfile.Introduction!=updatedProfile.Introduction;
+                    db.Entry(user).CurrentValues.SetValues(user with { Revision=Guid.NewGuid(),
+                        AuthorizationRevision=changed?Guid.NewGuid():user.AuthorizationRevision });
+                }
                 return cmd.OperationId;
             case "disclose": case "look": case "identity": case "instance": case "relation": case "editRelation":
                 break;
@@ -194,7 +202,10 @@ public sealed class People(Profile profile)
             if (cmd.Picture!=null) Visuals.SetPicture(db,cmd.Picture,user:current.Id);
             next = next with { Alias=cmd.Name == null ? null : Name(cmd.Name),
                 Notes=cmd.Text == null ? null : Text(cmd.Text), Participation=cmd.Mode,
-                EnvironmentId=cmd.EnvironmentId, AuthorizationRevision=Guid.NewGuid() };
+                EnvironmentId=cmd.EnvironmentId };
+            if(next.Alias!=current.Alias || next.Notes!=current.Notes ||
+                next.Participation!=current.Participation || next.EnvironmentId!=current.EnvironmentId)
+                next=next with {AuthorizationRevision=Guid.NewGuid()};
         }
         else if (cmd.Action == "instance")
         {

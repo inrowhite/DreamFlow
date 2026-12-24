@@ -18,6 +18,19 @@ public sealed class MockCompletions : ICompletions
 {
     static string Reply(CompletionRequest p)
     {
+        if(p.Scenario=="chat")
+        {
+            var input=p.Messages[^1].Content;
+            if(input.Contains("晚安")) return "晚安。剩下的事，明天慢慢说。";
+            if(input.Contains('雨')) return "雨还没停吗？我倒喜欢听雨落在屋檐上的声音。";
+            if(input.Contains("你好") || input.Contains("在吗")) return "嗯，我在。方才有些出神，刚看见你的消息。";
+            if(input.Contains("明天")) return "明天的事我还没定下来，等我想一想。";
+            if(input.Contains("谢谢")) return "举手之劳，不必放在心上。";
+            if(input.Contains('？') || input.Contains('?')) return "让我想想。这件事，我一时还拿不准。";
+            string[] replies=["我听着呢。你慢慢说。","原来如此。我倒是没往这个方向想过。",
+                "等一下，刚才那句话，我想再琢磨琢磨。","嗯。你提到的这些，我会好好想一想。"];
+            return replies[(p.Messages[0].Content.Sum(c=>(int)c)+p.Messages.Length+input.Length)%replies.Length];
+        }
         if (p.Scenario.StartsWith("create/",StringComparison.Ordinal)) return CreationOutput.Example(p.Scenario);
         var text=p.AgentId switch
         {

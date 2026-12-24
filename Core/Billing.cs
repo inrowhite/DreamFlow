@@ -33,7 +33,8 @@ public record Attempt(Quote Quote, DateTimeOffset Started,
 public record Charge(Guid Id, DateOnly Day, string Snapshot, string State, string Outcome,
     string? Usage = null, decimal? Amount = null, long? DurationMs = null)
 {
-    public Attempt Details => JsonSerializer.Deserialize<Attempt>(Snapshot)!;
+    public Attempt Details => JsonSerializer.Deserialize<Attempt>(Snapshot) is
+        {Quote:{Request:not null,Price:not null}} attempt ? attempt : throw new JsonException("流水缺少估价。");
     public Meter? Tokens => Usage == null ? null : JsonSerializer.Deserialize<Meter>(Usage);
 }
 public record Totals(decimal Settled, decimal Held, long Tokens, int Background, int Pending);
@@ -49,6 +50,49 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
     internal Budget Settings(Store db) => db.Settings.Find(Policy) is { } row
         ? JsonSerializer.Deserialize<Budget>(row.Value)! : online ? new(Guid.Empty,"CNY",null,0,0,0,0) : Budget.Demo;
     bool Incomplete(Store db) => db.Settings.Find(Review)?.Value == "true";
+    internal void RequireReview(Store db) => Workspace.Write(db,Review,"true");
+
+    // 计费按预留时的快照核对，不依赖当前供应商设置。来源字段异常时仅可读取计价部分，
+    // 不能用这种降级读取建立任务关联、结算或补全来源。
+    record Pricing(Quote Quote,DateTimeOffset Started);
+    static Attempt ForBudget(Charge row)
+    {
+        try
+        {
+            Attempt attempt;
+            try { attempt=row.Details; }
+            catch (JsonException)
+            {
+                var data=JsonSerializer.Deserialize<Pricing>(row.Snapshot) ?? throw new JsonException();
+                attempt=new(data.Quote,data.Started);
+            }
+            CheckPrice(row,attempt);
+            return attempt.Origin is {Owner:null} ? attempt with {Origin=null} : attempt;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException)
+        {
+            throw new CatalogError("历史流水的估价或用量无法核对，已暂停新增预留。请核对本地流水。");
+        }
+    }
+
+    internal static void CheckPrice(Charge row,Attempt attempt)
+    {
+        try
+        {
+            if (attempt.Quote is not {Request:{} request,Price:{} price} quote || request.Id!=row.Id ||
+                request.Input<1 || request.Output<1 || price.Rate<=0 || price.Input<0 || price.Output<0 || price.Cache<0 ||
+                price.Cost(request.Input,request.Output,null)!=quote.Estimate)
+                throw new InvalidDataException("无法核对预留估价。");
+            if (row.State=="settled")
+            {
+                if (row.Tokens is not {} meter || !Valid(meter) ||
+                    row.Amount!=price.Cost(meter.Input,meter.Output,meter.Cached))
+                    throw new InvalidDataException("流水金额和用量不匹配。");
+            }
+            else if (row.Usage!=null || row.Amount!=null) throw new InvalidDataException("流水状态和用量不匹配。");
+        }
+        catch (OverflowException e) { throw new InvalidDataException("流水数值超出范围。",e); }
+    }
 
     public Budget Configure(Budget value) => Writes.Run(profile, db =>
     {
@@ -117,7 +161,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         foreach (var row in records)
         {
             if (row.State == "released") continue;
-            var quote = row.Details.Quote;
+            var quote = ForBudget(row).Quote;
             if (quote.Request.Background) background++;
             if (row.Amount is decimal amount) paid += amount;
             else { held += quote.Estimate; pending++; }
@@ -150,8 +194,9 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             var (daily, monthly) = Usage(db, day);
             var today = Summary(daily, budget.Daily);
             var month = Summary(monthly, budget.Monthly);
-            var entries = db.Charges(online).AsNoTracking().AsEnumerable().OrderByDescending(c => c.Details.Started)
-                .Select(c => new { c.Id, c.Day, c.State, c.Outcome, c.Tokens, c.Amount, c.DurationMs, c.Details }).ToArray();
+            var entries = db.Charges(online).AsNoTracking().AsEnumerable()
+                .Select(c => new { c.Id, c.Day, c.State, c.Outcome, Details=ForBudget(c), c.Tokens, c.Amount, c.DurationMs })
+                .OrderByDescending(c => c.Details.Started).ToArray();
             return new { day, budget, today, month, entries, incomplete = Incomplete(db) };
         }
     }
@@ -214,9 +259,10 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
     }
 
     static Totals TestUsage(Store db,Guid provider,string currency) =>
-        Sum(db.Charges(true).AsNoTracking().AsEnumerable().Where(c=>
-            c.Details.Quote.Request.Test!=null && c.Details.Quote.Request.Provider==provider &&
-            c.Details.Quote.Price.Accounting==currency));
+        Sum(db.Charges(true).AsNoTracking().AsEnumerable().Where(c=> {
+            var quote=ForBudget(c).Quote;
+            return quote.Request.Test!=null && quote.Request.Provider==provider && quote.Price.Accounting==currency;
+        }));
 
     Charge Change(Store db,Guid id, Func<Charge,Charge> update)
     {
@@ -244,11 +290,18 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
 
     public Charge Reconcile(Guid id, Meter usage) => Writes.Run(profile, db =>
     {
-        if (db.Charges(online).Find(id)?.State!="pending") throw new CatalogError("仅可核对未结算项。");
+        if (db.Charges(online).Find(id) is not {State:"pending"} row) throw new CatalogError("仅可核对未结算项。");
+        // 被隔离的来源可能连 TaskId 也已损坏，以任务表的真实外键查核对标记。
+        var linked=db.ModelCalls.SingleOrDefault(c=>online?c.OnlineChargeId==id:c.SimulationChargeId==id);
+        if (linked!=null && CallStore.NeedsReview(db,linked.Id))
+            throw new CatalogError("任务与流水尚未配对，请先核对来源。");
         return Finish(db,id,"结果不明",usage with { Manual=true, Reasoning=null });
     });
 
     public Charge Finish(Guid id,string outcome,Meter? usage) => Standalone(id,db=>Finish(db,id,outcome,usage));
+
+    static bool Valid(Meter usage) => usage.Input is >=0 and <=100000000 && usage.Output is >=0 and <=100000000 &&
+        !(usage.Cached<0 || usage.Cached>usage.Input);
 
     internal Charge Finish(Store db,Guid id, string outcome, Meter? usage) => Change(db,id, row =>
     {
@@ -259,8 +312,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         var duration = row.DurationMs ?? Math.Max(0, (long)(Now - attempt.Started).TotalMilliseconds);
         var result = row with { Outcome = row.State == "pending" && row.Outcome!="结果不明" ? row.Outcome : outcome, DurationMs = duration };
         if (usage == null) return result with { State = "pending" };
-        if (usage.Input is < 0 or > 100000000 || usage.Output is < 0 or > 100000000 ||
-            usage.Cached < 0 || usage.Cached > usage.Input) throw new CatalogError("用量无效，请核对缓存和输入。");
+        if (!Valid(usage)) throw new CatalogError("用量无效，请核对缓存和输入。");
         return result with { State = "settled", Usage = JsonSerializer.Serialize(usage),
             Amount = attempt.Quote.Price.Cost(usage.Input, usage.Output, usage.Cached) };
     });
@@ -291,7 +343,15 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             foreach (var row in detached.Where(c=>c.Snapshot.Contains("\"Origin\"") ||
                 c.State=="sent" || c.State=="reserved").ToArray())
             {
-                bool orphan=FlagUnpaired(db,row);
+                bool orphan;
+                try { orphan=FlagUnpaired(db,row); }
+                catch (JsonException)
+                {
+                    // 来源损坏时不能判断是否外发，原流水、预留和已结算值都保留。
+                    Workspace.Write(db,$"{Review}.{row.Id:N}","核对未关联流水。");
+                    review=true;
+                    continue;
+                }
                 if (orphan) review=true;
                 if (row.State is not ("sent" or "reserved")) continue;
                 charges.Entry(row).CurrentValues.SetValues(!orphan && row.State == "reserved"

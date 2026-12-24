@@ -14,13 +14,15 @@ if(args is ["--crash",var root,var stage])
     return;
 }
 
-if (args is ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"])
+if (args is ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
 {
     var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
     try
     {
         Store.Initialize(temporary);
-        if (args[0]=="--schema") SchemaChecks.Run(temporary,Check);
+        if (args[0]=="--schema") { SchemaChecks.Run(temporary,Check); await ChatIntegrityChecks.Upgrade(temporary,Check); }
+        if (args[0]=="--chat") { await ChatChecks.Run(temporary,Check); await ChatIntegrityChecks.Run(temporary,Check); await ReceiptChecks.Run(temporary,Check); }
+        if (args[0]=="--tp01") await ChatRaces.Run(temporary,Check);
         if (args[0]=="--executor") await ExecutorChecks.Run(temporary,Check);
         if (args[0]=="--models")
         {
@@ -96,6 +98,7 @@ try
     PeopleChecks.Run(profile, Check);
     OwnershipChecks.Run(profile, Check);
     SchemaChecks.Run(profile, Check);
+    await ChatIntegrityChecks.Upgrade(profile,Check);
     await ImageChecks.Run(profile, Check);
     ProfileChecks.Run(profile, Check);
     CatalogChecks.Run(profile, Check);
@@ -104,6 +107,10 @@ try
     await GatewayChecks.Run(profile, Check);
     await ExecutorChecks.Run(profile, Check);
     await CreationChecks.Run(profile, Check);
+    await ChatChecks.Run(profile, Check);
+    await ChatIntegrityChecks.Run(profile,Check);
+    await ReceiptChecks.Run(profile,Check);
+    await ChatRaces.Run(profile, Check);
     await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };

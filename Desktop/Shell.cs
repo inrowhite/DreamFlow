@@ -23,6 +23,16 @@ sealed class Shell : Form
 
     readonly Profile profile;
     DraftJournal journal,creationJournal;
+    readonly Dictionary<Guid,DraftJournal> chatJournals=new();
+    public void ReceiveChat(string data)
+    {
+        if(data.Length<37 || !Guid.TryParse(data.AsSpan(0,36),out var room))return;
+        var json=data[36..];
+        if(json!="null" && !json.StartsWith('{'))return;
+        if(!chatJournals.TryGetValue(room,out var output))
+            chatJournals.Add(room,output=new(profile,chat:room));
+        output.Queue(json);
+    }
     public void ReceiveCreation(string json)
     {
         if(json=="null" || json.StartsWith('{')) creationJournal.Queue(json);
@@ -31,7 +41,9 @@ sealed class Shell : Form
     {
         var clock=Stopwatch.StartNew();
         bool notes=journal.Flush(TimeSpan.FromMilliseconds(milliseconds));
-        // 两个写入器独立运行，退出时共用原来的等待上限。
+        // 写入器独立运行，退出时共用原来的等待上限。
+        foreach(var writer in chatJournals.Values)
+            notes&=writer.Flush(TimeSpan.FromMilliseconds(Math.Max(0,milliseconds-clock.ElapsedMilliseconds)));
         return creationJournal.Flush(TimeSpan.FromMilliseconds(Math.Max(0,milliseconds-clock.ElapsedMilliseconds))) && notes;
     }
     public void Receive(string json)
@@ -151,7 +163,7 @@ sealed class Shell : Form
                     rect.X, rect.Y, rect.Width, rect.Height, maximized)));
                 return true;
             });
-            FlushJournals(1000);
+            if(!FlushJournals(1000))throw new IOException("恢复副本尚未写入。");
             if (quit) { Stop(); return; }
             Web.Visible = false;
             Hide();
@@ -175,11 +187,17 @@ sealed class Shell : Form
     {
         if (recovering || exiting || IsDisposed) return;
         recovering = true;
-        Ready = false;
         try
         {
+            // 旧页面可能已经崩溃。宿主持有的最后快照必须先可靠落盘。
+            while(!FlushJournals(1000))
+            {
+                if(smoke || MessageBox.Show(this,"恢复副本暂时无法写入，已保留当前界面和待保存文字。请检查磁盘空间或文件占用后重试。",
+                    Text,MessageBoxButtons.RetryCancel,MessageBoxIcon.Warning)!=DialogResult.Retry) return;
+            }
+            Ready = false;
             if (++replacements > 2) throw new InvalidOperationException();
-            FlushJournals(1000);
+            chatJournals.Clear();
             journal = new(profile);
             creationJournal = new(profile,creation:true);
             var old = Web;
@@ -245,6 +263,18 @@ sealed class Shell : Form
             await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,output);
         }
         throw new InvalidOperationException();
+    }
+
+    public async Task VerifyChat(bool restart,Func<Task> notify)
+    {
+        await ChatSmoke.Run(this,Expect,profile,restart,notify);
+        await LeaveWindow(true);
+    }
+    internal async Task ChatTray()
+    {
+        await LeaveWindow(false);
+        if(Visible || !tray.Visible) throw new InvalidOperationException();
+        await RestoreWindow();
     }
 
     public async Task VerifyFirstRun()
@@ -589,8 +619,10 @@ sealed class Shell : Form
         for (int i = 0; i < 6; i++)
         {
             await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].click()");
-            if (await Web.ExecuteScriptAsync($"document.querySelectorAll('nav button')[{i}].getAttribute('aria-current')==='true' && !!document.querySelector('main h2')") != "true")
-                throw new InvalidOperationException();
+            await Expect($"document.querySelectorAll('nav button')[{i}].getAttribute('aria-current')==='true' && !!document.querySelector('main h2')",
+                "navigation and content ready "+i);
+            if(i==3)await Expect("!!document.querySelector('.new-chat') && !document.querySelector('[data-chat-input]')",
+                "empty chat offers character selection");
             if (i == 0 && Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string preview)
             {
                 await Task.Delay(250);

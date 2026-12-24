@@ -3,17 +3,19 @@ using System.Text.Json;
 namespace DreamFlow.Core;
 
 // 每个页面实例只更新自己的恢复副本。写入串行，积压时只保留最新快照。
-public sealed class DraftJournal(Profile profile, bool creation=false)
+public sealed class DraftJournal(Profile profile, bool creation=false, Guid? chat=null)
 {
     readonly object gate = new();
     readonly Guid id = Guid.NewGuid();
     Task? writer;
+    internal Action? BeforeWrite { get; init; }
     string? latest;
     public bool Failed { get; private set; }
 
-    static string Folder(Profile profile,bool creation) => creation?Path.Combine(profile.Root,"Recovery","Creation"):
+    static string Folder(Profile profile,bool creation,Guid? room) => room.HasValue
+        ? Path.Combine(profile.Root,"Recovery","Private",room.Value.ToString("N")) : creation?Path.Combine(profile.Root,"Recovery","Creation"):
         Path.Combine(profile.Root,"Recovery");
-    static string FileName(Profile profile, Guid id,bool creation) => Path.Combine(Folder(profile,creation), $"{id:N}.json");
+    static string FileName(Profile profile, Guid id,bool creation,Guid? room=null) => Path.Combine(Folder(profile,creation,room), $"{id:N}.json");
 
     public void Queue(string json)
     {
@@ -37,35 +39,52 @@ public sealed class DraftJournal(Profile profile, bool creation=false)
             }
             try
             {
-                var path = FileName(profile, id,creation);
+                BeforeWrite?.Invoke();
+                var path = FileName(profile, id,creation,chat);
                 if (json == "null") File.Delete(path);
                 else
                 {
-                    Directory.CreateDirectory(Folder(profile,creation));
+                    Directory.CreateDirectory(Folder(profile,creation,chat));
                     File.WriteAllText(path + ".new", json);
                     File.Move(path + ".new", path, true);
                 }
                 Failed = false;
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Failed = true; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                lock(gate)
+                {
+                    Failed=true;
+                    if(latest!=null) continue;
+                    // 保留失败快照供下一次冲刷重试，不在后台无限重写。
+                    latest=json;
+                    writer=null;
+                    return;
+                }
+            }
         }
     }
 
     public bool Flush(TimeSpan limit)
     {
         Task? pending;
-        lock (gate) pending = writer;
-        return (pending?.Wait(limit) ?? true) && !Failed;
+        lock(gate)
+        {
+            if(latest!=null && writer==null)writer=Task.Run(Drain);
+            pending=writer;
+        }
+        if(pending!=null && !pending.Wait(limit))return false;
+        lock(gate) return !Failed && latest==null && writer==null;
     }
 
     public record Copy(Guid Id, DateTime Time, Dictionary<string,string> Texts,string? Kind=null,Guid? DraftId=null,bool Newer=false);
 
     public static List<Copy> Read(Profile profile) => Read(profile,false);
-    static List<Copy> Read(Profile profile,bool creation)
+    static List<Copy> Read(Profile profile,bool creation,Guid? room=null)
     {
         var result = new List<Copy>();
-        if (!Directory.Exists(Folder(profile,creation))) return result;
-        foreach (var file in Directory.EnumerateFiles(Folder(profile,creation), "*.json"))
+        if (!Directory.Exists(Folder(profile,creation,room))) return result;
+        foreach (var file in Directory.EnumerateFiles(Folder(profile,creation,room), "*.json"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var key)) continue;
             try
@@ -95,6 +114,9 @@ public sealed class DraftJournal(Profile profile, bool creation=false)
         }
         return result;
     }
+
+    public static List<Copy> ChatCopies(Profile profile,Guid room)=>Read(profile,false,room);
+    public static void DiscardChat(Profile profile,Guid room,Guid id)=>File.Delete(FileName(profile,id,false,room));
 
     public static void Discard(Profile profile, Guid id,bool creation=false) => File.Delete(FileName(profile, id,creation));
 }

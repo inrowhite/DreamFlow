@@ -2,7 +2,13 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**当前版本 · v0.1.0-alpha.3** 可用一句灵感构思世界和角色。支持七组档案、带图草稿、独立外观、指定实例知情、多人共享预览和分组填入。正式聊天与小说正文尚未开放，后台模拟保持关闭。见[本版更新与升级说明](./portable.md)、[封版记录](./DreamFlow-Development-Plan.md#alpha3-封版范围)、[preview.9 体验验收](./DreamFlow-Preview9-Verification.md)、[preview.8 整改与验收](./DreamFlow-Preview8-Verification.md)、[创作流程](./DreamFlow-Preview7-Verification.md)和[业务验收](./DreamFlow-Preview6-Verification.md)。
+**内部整改体验版 · v0.1.0-alpha.4-preview.1-fix.1**　从「角色 → 角色详情 → 私聊」开始，确认人物称呼和是否展示形象。按 Ctrl+Enter 发送，Enter 换行，输入框下可切换。支持插话、停止、重试、切换会话、按页回看和恢复草稿。人物回复来自本地固定示例，保留模拟标记，私聊入口不连接在线模型。见[整改与本机交付记录](./DreamFlow-Alpha4-Preview1-Remediation.md)和[首轮验收](./DreamFlow-Alpha4-Preview1-Verification.md)。
+
+**请先隔离试用**　解压至新目录，双击 `Start-Preview.cmd`。它将本次启动指向 `%LOCALAPPDATA%\DreamFlow.Alpha4Preview`。下一次仍从此入口打开。已有 preview.1 试用资料可继续使用，先备份并从托盘完全退出旧版。升级后为第 14 版，旧版不能再打开。直接运行 EXE 沿用原有资料选择规则。
+
+**发送与恢复**　发出后可接着打字。发送结果未知时，点「核对发送」只查询原操作。仍未查到可稍后再查，或明确选择「按原操作重发」。重建后保留的副本仅供核对，不自动导入。自动重连结束仍未恢复时，点「重新连接」。
+
+**上一个正式版 · v0.1.0-alpha.3** 可用一句灵感构思世界和角色。支持七组档案、带图草稿、独立外观、指定实例知情、多人共享预览和分组填入。该版未开放正式聊天与小说正文，后台模拟保持关闭。见[本版更新与升级说明](./portable.md)、[封版记录](./DreamFlow-Development-Plan.md#alpha3-封版范围)、[preview.9 体验验收](./DreamFlow-Preview9-Verification.md)、[preview.8 整改与验收](./DreamFlow-Preview8-Verification.md)、[创作流程](./DreamFlow-Preview7-Verification.md)和[业务验收](./DreamFlow-Preview6-Verification.md)。
 
 **快速开始** 在空资料库选择「先写一个角色」或「创建第一个世界」。无需配置模型。先看手稿标题下的保存目标，再选择参考范围。填入建议后可撤回最近一次填入的文字。后续手改只供对照，离开编辑器结束撤回。搜索可同时找回草稿和已保存的角色。详情中的「秘密与知情」按分支管理。同库、同账户和同一登录会话再次启动会尝试打开原窗口。见[试用说明](./portable.md)、[联合评审处置](./DreamFlow-UX-Review-Consolidated-alpha.3.md)和[设计系统](./design/design-system/MASTER.md)。
 
@@ -29,7 +35,7 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 **本机图片** 可在世界编辑中设置封面，在个人资料中设置头像，在角色详情中添加多套外观和相册。创建时固定上级选择，后续手动换装。文件选择、拖放或在图片框粘贴，支持静态 PNG、JPEG、WebP。上限及手动核对见[试用说明](./portable.md)。原图纳入备份，缩略图可重建，图片不会随文字发给模型。
 
-**升级** 从 alpha.2 更新前请先备份，右键托盘图标完全退出，在新文件夹解压。数据库升级至第十二版，保留原流水。与 alpha.3-preview.6～9 同一库格式。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
+**升级** 从原 preview.1、alpha.3 或更早版本更新前请先备份，右键托盘图标完全退出，在新文件夹解压。本次升级至第十四版，保留原流水与旧 Messages，不自动将旧消息归入新私聊。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
 
 **试用角色** 进入「角色 → 手动创建」，用一句灵感、姓名或立绘建立原型。路人到核心共用七组资料。建立世界版本后选择「加入分支」，设置别名、备注和初始关系。修改世界版本后，点「对比差异」逐个勾选要更新的实例。原型改名不改已有世界版本。
 
@@ -106,9 +112,12 @@ dotnet run --project Checks --no-build -- --schema
 dotnet run --project Checks --no-build -- --models
 dotnet run --project Checks --no-build -- --executor
 dotnet run --project Checks --no-build -- --creation
+dotnet run --project Checks --no-build -- --chat
+dotnet run --project Checks --no-build -- --tp01
 dotnet run --project Checks --no-build -- --a31
 ```
 
+- `--chat` 验证私聊服务、非法直写、收件与账本隔离，`--schema` 验证升级、真实 SQL 故障和备份，`--tp01` 验证跨会话交错，`--a31` 验证子进程中断与恢复。单独运行 `dotnet run --project Desktop --no-build -- --chat-smoke` 可复验桌面私聊，完整 `--smoke` 已包含。设置 `DREAMFLOW_PREVIEW` 为独立新路径前缀可留截图。
 - `--executor` 包含[候选恢复与旧备份合并](./Checks/CallRecoveryChecks.cs)，`--models` 使用内存 HTTP 处理器复核在线账本与模拟账本隔离。两项均不请求真实服务。
 - 前端源码改动后重新构建前端，再运行 dotnet build。Checks 使用独立临时库和 [模拟剧本](./Checks/sample.json)。桌面冒烟测试会在系统临时目录生成独立资料，打开真实窗口，验证界面、备份、托盘与宿主重建后自动退出。
 - Debug 默认使用 `%LOCALAPPDATA%\DreamFlow.Dev`，发布版使用 `%LOCALAPPDATA%\DreamFlow`。可在启动前点源 `. ./example.ps1` 使用独立示例目录，或设置 `DREAMFLOW_DATA` 指向程序目录之外的绝对路径。

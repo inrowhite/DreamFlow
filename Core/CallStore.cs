@@ -6,6 +6,11 @@ namespace DreamFlow.Core;
 // 所有阶段转换均由数据库当前值决定。正文读写、信号及网络不在这些事务内。
 internal sealed class CallStore(Profile profile,Billing ledger,bool online)
 {
+    static string ReviewKey(Guid task) => $"model.review.{task:N}";
+    internal static bool NeedsReview(Store db,Guid task) => db.Settings.Find(ReviewKey(task))!=null;
+    internal static void FlagReview(Store db,Guid task) => Workspace.Write(db,ReviewKey(task),"核对任务、收件和流水。");
+    internal static bool IsDataError(Exception error) => error is InvalidDataException or JsonException or CatalogError;
+
     ModelCall Load(Store db,Guid task) => db.ModelCalls.Find(task) is {} row && row.OnlineChargeId.HasValue==online
         ? row : throw new CatalogError("模型任务不存在。");
 
@@ -18,7 +23,8 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
     internal static bool Matches(ModelCall row,Charge charge,bool online)
     {
         var details=charge.Details;
-        return details.Origin is {} origin && row.OnlineChargeId.HasValue==online &&
+        return details.Origin is {Owner:{} owner} origin && Enum.IsDefined(owner.Purpose) &&
+            (row.OnlineChargeId.HasValue!=row.SimulationChargeId.HasValue) && row.OnlineChargeId.HasValue==online &&
             row.ChargeId==charge.Id && details.Quote.Request.Id==charge.Id &&
             origin.TaskId==row.Id && origin.OperationId==row.OperationId &&
             origin.AttemptId==row.AttemptId && origin.ResultId==row.ResultId;
@@ -27,9 +33,29 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
     Charge ChargeFor(Store db,ModelCall row)
     {
         var charge=db.Charges(online).Find(row.ChargeId);
-        if (charge==null || !Matches(row,charge,online))
+        if (charge==null || NeedsReview(db,row.Id) || !Matches(row,charge,online))
             throw new InvalidDataException("任务和流水不匹配。");
+        var attempt=charge.Details;
+        Billing.CheckPrice(charge,attempt);
+        var owner=attempt.Origin!.Owner;
+        // 双向核对，防止流水误指向其他会话，或将私聊来源改成其他用途绕开检查。
+        // 兼容升级前的 11、12 版来源。已迁移的库若缺表仍须报告数据库故障。
+        var turn=owner.Purpose==CallPurpose.LocalChat || db.Database.GetAppliedMigrations().Contains("20261224000013_PrivateChat")
+            ? db.ChatTurns.SingleOrDefault(t=>t.TaskId==row.Id) : null;
+        if (turn==null ? owner.Purpose==CallPurpose.LocalChat :
+            online || row.OperationId!=turn.Id || owner!=new CallOwner(CallPurpose.LocalChat,"actor",Guid.Empty,
+                turn.Dependencies,turn.ConversationId,ObjectRevision:turn.Id))
+            throw new InvalidDataException("会话、轮次与任务来源不匹配。");
         return charge;
+    }
+
+    static void CheckMeter(Charge charge,CallReceipt? receipt)
+    {
+        if (receipt==null) return;
+        if (charge.State=="settled" && (charge.Tokens is {Manual:true}
+                ? receipt.Usage!=null : charge.Tokens!=receipt.Usage) ||
+            charge.State=="pending" && receipt.Usage!=null)
+            throw new InvalidDataException("收件与流水用量不匹配。");
     }
 
     internal (ModelCall Row,bool Created) Reserve(CallPlan plan,bool confirmed) => Writes.Run(profile,db=>
@@ -51,6 +77,12 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var row=new ModelCall(origin.TaskId,origin.OperationId,origin.AttemptId,origin.ResultId,
             online?charge.Id:null,online?null:charge.Id,plan.Digest,charge.Details.Started);
         db.ModelCalls.Add(row);
+        if(plan.Owner.Purpose==CallPurpose.LocalChat)
+        {
+            var turn=db.ChatTurns.Find(plan.OperationId)!;
+            if(turn.TaskId.HasValue) throw new CatalogError("该轮回复已受理。");
+            db.Entry(turn).Property(t=>t.TaskId).CurrentValue=row.Id;
+        }
         if(plan.Creation is {} creation)
             db.CreationJobs.Add(new(row.Id,creation.Input.Id,JsonSerializer.Serialize(creation),CreationStudio.Original(db,creation)));
         return (row,true);
@@ -74,6 +106,7 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var data=JsonSerializer.Serialize(receipt);
         if (row.Stage=="reserved")
         {
+            ChargeFor(db,row);
             ledger.Release(db,row.ChargeId);
             return Update(db,row,row with {Stage="finished",ResultState="draft",Receipt=data,Ended=DateTimeOffset.UtcNow});
         }
@@ -88,12 +121,15 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         if (row.Stage!="received") return row;
         var receipt=Decode(row)!;
         var charge=ChargeFor(db,row);
+        CheckMeter(charge,receipt);
         if (charge.State!="settled") ledger.Finish(db,row.ChargeId,receipt.Outcome,receipt.Usage);
         return Update(db,row,row with {Stage="accounted"});
     });
 
+    // 缺失用量时保存 null。残缺的用量对象不能反序列化成免费请求。
+    static readonly JsonSerializerOptions ReceiptOptions=new() {RespectRequiredConstructorParameters=true};
     static CallReceipt? Decode(ModelCall row) => row.Receipt==null ? null :
-        JsonSerializer.Deserialize<CallReceipt>(row.Receipt) ?? throw new JsonException();
+        JsonSerializer.Deserialize<CallReceipt>(row.Receipt,ReceiptOptions) ?? throw new JsonException();
 
     static bool Current(Store db,Charge charge) =>
         CallPlan.Current(db,charge.Details.Origin!.Owner,charge.Details.Quote) &&
@@ -104,8 +140,10 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var row=Load(db,task);
         if (row.Stage!="accounted") return row;
         if (Decode(row)!=receipt) throw new CatalogError("收件已变化，请核对流水。");
+        var charge=ChargeFor(db,row);
+        CheckMeter(charge,receipt);
         string state=receipt.Outcome!="成功" || body is not (BodyState.Available or BodyState.Unavailable) ? "draft" :
-            Current(db,ChargeFor(db,row)) ? "candidate" : "stale";
+            Current(db,charge) ? "candidate" : "stale";
         return Update(db,row,row with {Stage="finished",ResultState=state,Ended=DateTimeOffset.UtcNow});
     });
 
@@ -156,12 +194,16 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         // 查询不写库。临时占用只改变本次展示，恢复读取后仍能采纳。
         if (row.ResultState=="candidate" && body.State!=BodyState.Available)
             row=row with {ResultState=body.State==BodyState.Unavailable?"draft":"stale"};
-        return new(row,ChargeFor(db,row),receipt,body);
+        var charge=ChargeFor(db,row);
+        CheckMeter(charge,receipt);
+        return new(row,charge,receipt,body);
     }
 
-    void CheckCandidate(ModelCall snapshot)
+    void CheckCandidate(ModelCall snapshot,Charge charge)
     {
-        if (Inspect(snapshot,out _).State is BodyState.Available or BodyState.Unavailable) return;
+        var body=Inspect(snapshot,out var receipt);
+        CheckMeter(charge,receipt);
+        if (body.State is BodyState.Available or BodyState.Unavailable) return;
         Writes.Run(profile,db=>
         {
             var row=Load(db,snapshot.Id);
@@ -179,36 +221,39 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             (c.OnlineChargeId!=null)==online).ToArray();
         foreach (var row in tasks)
         {
-            if (row.Stage=="finished")
-            {
-                CheckCandidate(row);
-                continue;
-            }
-            var hash=CallJournal.Hash("");
+            if (NeedsReview(db,row.Id)) continue;
             try
             {
+                // 在补收件、释放预留及结算之前核对来源，避免更改错误流水或覆盖异常证据。
+                var charge=ChargeFor(db,row);
+                if (row.Stage=="reserved" && charge.State!="reserved" ||
+                    row.Stage=="sent" && charge.State!="sent" ||
+                    row.Stage=="received" && charge.State is not ("sent" or "settled" or "pending") ||
+                    row.Stage is "finished" or "accounted" && charge.State is not ("settled" or "pending"))
+                    throw new InvalidDataException("任务阶段和流水状态不匹配。");
+                if (row.Stage=="finished")
+                {
+                    CheckCandidate(row,charge);
+                    continue;
+                }
                 var body=Inspect(row,out var receipt);
                 if (row.Stage is "reserved" or "sent")
                 {
-                    hash=CallJournal.Hash(body.Text);
                     receipt=new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
-                        null,null,hash);
+                        null,null,CallJournal.Hash(body.Text));
                     Record(row.Id,receipt);
                 }
+                if (receipt==null) throw new InvalidDataException("任务收件缺失。");
                 Account(row.Id);
-                Complete(row.Id,receipt!,body.State);
+                Complete(row.Id,receipt,body.State);
             }
-            catch (Exception e) when (e is InvalidDataException or JsonException or CatalogError)
+            catch (Exception e) when (IsDataError(e))
             {
-                // 单笔收件损坏，不从正文猜用量或把失败当免费，也不影响其他任务。
                 Writes.Run(profile,store=>
                 {
-                    var call=Load(store,row.Id);
-                    var charge=store.Charges(online).Find(call.ChargeId)!;
-                    if (charge.State=="sent") ledger.Finish(store,charge.Id,"结果不明",null);
-                    var receipt=new CallReceipt("结果不明","收件异常，请核对流水。",null,null,hash);
-                    return Update(store,call,call with {Stage="finished",ResultState="draft",
-                        Receipt=JsonSerializer.Serialize(receipt),Ended=DateTimeOffset.UtcNow});
+                    FlagReview(store,row.Id);
+                    ledger.RequireReview(store);
+                    return true;
                 });
             }
         }

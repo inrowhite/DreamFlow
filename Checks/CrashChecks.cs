@@ -33,6 +33,12 @@ static class CrashChecks
         var p=new Profile(root);
         Store.Initialize(p);
         new Billing(p).Recover();
+        if(stage.StartsWith("chat-")) await ChatCrash.Child(p,stage[5..]);
+        if(stage=="recover")
+        {
+            using var local=new ModelCallExecutor(p,new MockCompletions());
+            new PrivateChat(local).Recover();
+        }
         if(stage.StartsWith("studio-")) await CreationCrash.Child(p,stage[7..]);
         if (stage=="multiple")
         {
@@ -97,7 +103,7 @@ static class CrashChecks
 
     public static async Task Run(Profile parent,Action<bool,string> check)
     {
-        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"}.Concat(CreationCrash.Stages))
+        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"}.Concat(CreationCrash.Stages).Concat(ChatCrash.Stages))
         {
             var root=Path.Combine(parent.Root,"crash-"+stage);
             var p=new Profile(root);
@@ -120,6 +126,11 @@ static class CrashChecks
                 finally { if(!child.HasExited)child.Kill(); }
             }
             await Launch(stage);
+            if(stage.StartsWith("chat-"))
+            {
+                await ChatCrash.Verify(p,stage[5..],()=>Launch("recover"),check);
+                continue;
+            }
             if(stage.StartsWith("studio-"))
             {
                 await CreationCrash.Verify(p,stage[7..],()=>Launch("recover"),check);

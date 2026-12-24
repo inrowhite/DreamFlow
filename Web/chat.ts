@@ -1,0 +1,25 @@
+export type Room={id:string;actorId:string;label:string;me:string;world:string;branch:string;edition:number
+  portrait:string|null;avatar:string|null;myAvatar:string|null;recent:string|null;time:string|null;last:number;history:number;archived:boolean}
+export type Line={id:string;sequence:number;mine:boolean;label:string;avatar:string|null;text:string;time:string;mode:'demo'}
+export type Progress={id:string;messageId:string;state:'waiting'|'stopped'|'stale'|'failed';text:string;notice:string;charge:string|null;canRetry:boolean}
+export type Draft={conversationId:string;revision:number;text:string;caret:number;anchor:number;alignEnd:boolean}
+export type Page={room:Room;items:Line[];progress:Progress|null;input:Draft;more:boolean}
+export type Send={operationId:string;messageId:string;conversationId:string;text:string;revision:number;retry?:string;approved?:number;budget?:string}
+
+export function sendKey(event:Pick<KeyboardEvent,'key'|'keyCode'|'isComposing'|'ctrlKey'|'altKey'|'shiftKey'|'metaKey'|'repeat'>,enter:boolean,composing:boolean){
+  return event.key==='Enter' && !event.isComposing && !composing && event.keyCode!==229 && !event.repeat &&
+    !event.altKey && !event.shiftKey && !event.metaKey && event.ctrlKey!==enter
+}
+
+export function combine(lines:Line[],page:Page,current:Room){
+  if(page.room.id!==current.id) return lines
+  if(page.room.history!==current.history) return page.items
+  const unique=new Map(lines.map(m=>[m.id,m]))
+  for(const m of page.items)unique.set(m.id,m)
+  return [...unique.values()].sort((a,b)=>a.sequence-b.sequence)
+}
+
+export function visibleRooms(rooms:Room[],query:string){
+  const needle=query.trim().toLowerCase()
+  return rooms.filter(r=>[r.label,r.world,r.branch,r.id.slice(0,6)].some(t=>t.toLowerCase().includes(needle)))
+}

@@ -1,17 +1,18 @@
 <script setup lang="ts">
 import ResourceReview from './ResourceReview.vue'
 import WorldPage from './WorldPage.vue'
+import {defineAsyncComponent} from 'vue'
 import PeoplePage from './PeoplePage.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { workspace } from './workspace'
 import { NConfigProvider, darkTheme, NButton } from 'naive-ui'
 import { Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings, Feather, Archive, PanelRight, X, Coins, CircleCheck, Activity } from '@lucide/vue'
-import { api, directory, connected, problem } from './service'
+import { api, directory, connect, connected, connection, problem } from './service'
 import './style.css'
 import Providers from './Providers.vue'
 import Billing from './Billing.vue'
 import Agents from './Agents.vue'
-import Online from './Online.vue'
+const Online=defineAsyncComponent(()=>import('./Online.vue'))
 
 const tokens=getComputedStyle(document.documentElement)
 const color=(name:string)=>tokens.getPropertyValue('--'+name).trim()
@@ -22,15 +23,23 @@ const pages = [
   ['世界', '我的世界', '还没有世界', '新建世界，或从已有的设定复制。'],
   ['角色', '角色图鉴', '还没有角色', '从一个名字开始，创建角色原型。'],
   ['小说', '我的书架', '还没有作品', '章节编辑与定稿将在写作模块开放。'],
-  ['聊天', '会话', '还没有会话', '私聊与群聊暂未开放。'],
+  ['聊天', '私聊', '还没有会话', '从角色图鉴开始私聊。'],
   ['记忆', '记忆管理', '还没有记忆', '记录与来源审核暂未开放。'],
   ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
 ]
 const icons = [Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings]
 const { copies, discard, recordInput, ui, module, view, current, worlds, catalog, refresh, listing, catalogError,
-  browse, draft, open, close, saveState, flush, loaded, resize, main, editor } = workspace()
+  browse, draft, open, close, saveState, flush, loaded, resize, main, editor, start } = workspace()
 const worldPage = ref<InstanceType<typeof WorldPage>>()
 const peoplePage = ref<InstanceType<typeof PeoplePage>>()
+const ChatPage=defineAsyncComponent(()=>import('./ChatPage.vue'))
+const chatTarget=ref('')
+function enterChat(id:string){
+  chatTarget.value=id
+  open(3)
+  void refresh()
+}
+watch(module,value=>{if(value!==3) chatTarget.value=''})
 async function resumeRecord(link:import('./creation').DraftLink){
   open(link.kind==='world'?0:1)
   await nextTick()
@@ -125,18 +134,20 @@ async function backup() {
 
 <template>
   <n-config-provider :theme="darkTheme" :theme-overrides="theme">
-    <div v-if="!loaded" class="loading">{{ problem || '正在恢复工作区…' }}</div>
-    <div v-else class="shell" :class="{focus}" :data-ready="connected || undefined">
+    <div v-if="!loaded" class="loading">{{ problem || '正在恢复工作区…' }}
+      <button v-if="connection==='disconnected'" data-reconnect @click="start">重新连接</button>
+    </div>
+    <div v-else class="shell" :class="{focus}" :data-ready="connected || undefined" :data-connection="connection">
       <button class="skip-main" :class="{tabbing}" @click="main?.focus()">跳到正文</button>
       <header>
         <strong><img src="../design/logo/DreamFlow.svg" width="28" height="28" alt="">DreamFlow</strong>
-        <div class="tabs">
+        <div class="tabs" :class="{chatTabs:module===3}">
           <div v-for="id in ui.tabs" :key="id" :class="{selected:id===ui.active}">
             <button @click="open(id)" :title="title(id)"><component :is="icons[typeof id==='number'?id:0]"/><span>{{ title(id) }}</span></button>
             <button v-if="ui.tabs.length>1 || id!==0" :aria-label="'关闭'+title(id)" @click="close(id)"><X/></button>
           </div>
         </div>
-        <div class="browse" title="仅切换浏览位置，不会更改手稿目标或后台分支">
+        <div v-if="module!==3" class="browse" title="仅切换浏览位置，不会更改手稿目标或后台分支">
           <span>浏览范围</span>
         <select aria-label="浏览世界" :value="view.world" @change="browse(($event.target as HTMLSelectElement).value)">
           <option v-for="world in worlds" :value="world.id" :key="world.id">{{ world.name }}</option>
@@ -149,19 +160,19 @@ async function backup() {
       </header>
       <nav>
         <button v-for="(item,i) in pages" :key="i" :aria-current="module===i" @click="open(i)">
-          <component :is="icons[i]"/>{{ item[0] }}<small v-if="i>=2 && i<=4">预告</small>
+          <component :is="icons[i]"/>{{ item[0] }}<small v-if="i===2 || i===4">预告</small>
         </button>
       </nav>
       <div class="body">
-      <main ref="main" tabindex="-1" @scroll="view.scroll=main!.scrollTop">
-        <div class="heading"><h1>{{ selectedWorld ? '世界详情' : page[1] }}</h1>
+      <main ref="main" :class="{chatMain:module===3}" tabindex="-1" @scroll="view.scroll=main!.scrollTop">
+        <div v-if="module!==3" class="heading"><h1>{{ selectedWorld ? '世界详情' : page[1] }}</h1>
           <div class="page-actions">
           <button :aria-expanded="ui.panel" @click="ui.panel=!ui.panel"><PanelRight/>{{ ui.panel?'收起随手记':'随手记' }}</button>
           <button v-if="ui.active===0 && catalog.length" class="new-world" data-new-world :disabled="!!catalogError || listing" @click="worldPage?.create()">＋ 创建世界</button>
           </div>
         </div>
         <p v-if="problem" role="alert">{{ problem }}</p>
-        <details v-for="copy in copies" :key="copy.id" data-recovery :data-creation-copy="copy.kind??undefined">
+        <details v-for="copy in module===3?[]:copies" :key="copy.id" data-recovery :data-creation-copy="copy.kind??undefined">
           <summary>发现未确认的{{copy.kind==='person'?'角色':copy.kind==='world'?'世界':'本机'}}草稿
             {{copy.draftId?.slice(0,5)}} · {{ new Date(copy.time).toLocaleString() }} · 展开核对</summary>
           <p v-if="copy.kind">{{copy.newer?'本机已有其他修订，请先对照最新手稿。':''}}副本只供核对。请复制需要的文字到{{copy.kind==='person'?'角色':'世界'}}草稿，保存后再移除副本。</p>
@@ -196,7 +207,8 @@ async function backup() {
         </div>
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
           :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" @open="open" @launch="launch" @begin-person="beginPerson"/>
-        <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" :context-branch="view.branch" @worlds="open(0)"/>
+        <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
+        <ChatPage v-else-if="module===3" :target="chatTarget" @people="open(1)" @notes="ui.panel=!ui.panel"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
@@ -220,7 +232,8 @@ async function backup() {
       <footer>
         <button @click="open(5);section='billing';ui.panel=false"><Coins/>模拟账本</button>
         <button @click="saveState.includes('失败') ? flush() : popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
-        <span>{{ connected ? '本机服务已连接' : '连接已断开' }}</span>
+        <span>{{ connected ? '本机服务已连接' : connection==='disconnected' ? '连接已断开' : '正在重新连接…' }}</span>
+        <button v-if="connection==='disconnected' && module!==3" data-reconnect @click="connect">重新连接</button>
       </footer>
       <dialog ref="dialog" role="dialog" aria-labelledby="popup-title" @cancel.prevent="popup=''" @click.self="popup=''">
         <section>

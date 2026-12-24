@@ -55,7 +55,12 @@ public sealed class ModelGateway : IDisposable
         path=Path.Combine(profile.Root,"Temp",online?"online-trial.json":"trial.json");
         foreach (var file in new[]{path+".new",path+".invalid",path+".parts"})
             if (File.Exists(file) && File.GetLastWriteTimeUtc(file)<DateTime.UtcNow.AddHours(-24)) CallJournal.Remove(file);
-        Restore();
+        try { Restore(); }
+        catch (Exception e) when (CallStore.IsDataError(e))
+        {
+            // 任务恢复已独立核对流水。异常时保留本机恢复文件，不能套用其他任务的结果。
+            turn=null;
+        }
     }
 
     internal Action<TrialTurn>? Persisted { get; init; }
@@ -98,6 +103,7 @@ public sealed class ModelGateway : IDisposable
         if (turn==null || DateTimeOffset.UtcNow-turn.Started>TimeSpan.FromHours(24))
         { File.Delete(path); turn=null; return; }
         using var db=new Store(profile.Database);
+        if (turn.TaskId is Guid key && CallStore.NeedsReview(db,key)) { turn=null; return; }
         var charge=db.Charges(online).Find(turn.Id);
         if (charge==null || charge.Details.Quote.Request.Model!=turn.Target.Model ||
             charge.Details.Quote.Request.Provider!=turn.Target.Provider ||
@@ -106,7 +112,7 @@ public sealed class ModelGateway : IDisposable
         if (turn.TaskId is Guid task)
         {
             var origin=charge.Details.Origin;
-            if (origin?.TaskId!=task || origin.Owner.AgentId!=turn.AgentId || origin.Owner.AgentRevision!=turn.AgentRevision ||
+            if (origin?.TaskId!=task || origin.Owner==null || origin.Owner.AgentId!=turn.AgentId || origin.Owner.AgentRevision!=turn.AgentRevision ||
                 origin.Owner.Purpose is not (CallPurpose.Trial or CallPurpose.Compatibility)) { turn=null; return; }
             if (turn.State is "reserved" or "running" or "received")
             {

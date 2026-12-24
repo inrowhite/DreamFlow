@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat }
 
 public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control);
 public record ProfileScope(Guid WorldId,Guid BranchId,Guid InstanceId,Guid[] Viewers);
@@ -14,7 +14,8 @@ public record ProfileSource(ProfileScope Scope,Guid WorldRevision,Guid BranchRev
 public record CallOwner(CallPurpose Purpose,string AgentId,Guid AgentRevision,string Selection,
     Guid? ObjectId=null,ProfileSource? Source=null,Guid? ObjectRevision=null);
 public record CallOrigin(Guid OperationId,Guid TaskId,Guid AttemptId,Guid ResultId,CallOwner Owner,string Approval);
-internal record CallReceipt(string Outcome,string Notice,Meter? Usage,string? ProviderRequestId,string BodyHash);
+internal record CallReceipt(string Outcome,string Notice,Meter? Usage,string? ProviderRequestId,string BodyHash,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? SavedChars=null);
 internal record CallEvent(Guid TaskId,string Stage,string Reply,CallReceipt? Receipt=null,string ResultState="waiting");
 internal record CallResult(ModelCall Task, Charge Charge, CallReceipt? Receipt, CallBody Body)
 {
@@ -56,6 +57,11 @@ internal sealed class CallPlan
 
     internal void Verify(Store db,bool online,Billing? ledger=null)
     {
+        if(Owner.Purpose==CallPurpose.LocalChat)
+        {
+            PrivateChat.Verify(db,this,online,ledger);
+            return;
+        }
         var r=Quote.Request;
         var agent=Agents.Load(db);
         var selected=agent.Items.SingleOrDefault(a=>a.Id==Owner.AgentId);
@@ -97,6 +103,8 @@ internal sealed class CallPlan
 
     internal static bool Current(Store db,CallOwner owner,Quote quote)
     {
+        if(owner.Purpose==CallPurpose.LocalChat)
+            return quote.Request.Provider==Guid.Empty && PrivateChat.Current(db,owner);
         var book=Agents.Load(db);
         var r=quote.Request;
         if (book.Revision!=owner.AgentRevision || !book.Items.Any(a=>a.Id==owner.AgentId) ||

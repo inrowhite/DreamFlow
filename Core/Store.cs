@@ -12,6 +12,13 @@ public sealed record Setting(string Id, string Value);
 public sealed class Store(string file) : DbContext
 {
     public DbSet<Message> Messages => Set<Message>();
+    public DbSet<ChatThread> ChatThreads => Set<ChatThread>();
+    public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+    public DbSet<ChatVersion> ChatVersions => Set<ChatVersion>();
+    public DbSet<ChatTurn> ChatTurns => Set<ChatTurn>();
+    public DbSet<ChatInput> ChatInputs => Set<ChatInput>();
+    public DbSet<ChatOperation> ChatOperations => Set<ChatOperation>();
+    public DbSet<ChatState> ChatStates => Set<ChatState>();
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<ProviderRow> Providers => Set<ProviderRow>();
     public DbSet<ModelCall> ModelCalls => Set<ModelCall>();
@@ -67,6 +74,7 @@ public sealed class Store(string file) : DbContext
         }
         CallSchema.Configure(model);
         CreationSchema.Configure(model);
+        ChatSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

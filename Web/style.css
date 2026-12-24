@@ -68,6 +68,9 @@ dialog section { padding:24px }
 .tabs button+button { padding:6px }
 .body { display:flex; min-height:0; min-width:0; position:relative }
 main { flex:1;scrollbar-color:#514c69 #151621 }
+.tabs.chatTabs {max-width:none;flex:1}
+main.chatMain { padding:0; display:flex; flex-direction:column }
+.chatMain>[data-recovery] { flex:none; max-height:35%; overflow:auto; margin:0 12px }
 main:has(.dossier)>.heading h1 {font-size:18px;margin:10px 0}
 main:has(.dossier)>.heading {border:none;padding-top:6px}
 main:has(.dossier) .tools {margin:6px 0 12px}

@@ -1,6 +1,6 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { api, changes, connect, connected, problem } from './service'
+import { api, connect, connected, problem } from './service'
 import { legacy, type Choice, type World } from './context'
 
 import { initial, normalize, type Tab } from './layout'
@@ -24,7 +24,8 @@ export function workspace() {
   }
   const module = computed(() => typeof ui.active==='number' ? ui.active : 0)
   watch(module, (next, previous) => {
-    if (next===0 && (previous===1 || previous===5)) void refresh()
+    if (next===0 && (previous===1 || previous===5 || previous===3)) void refresh()
+    if(next===3) ui.panel=false
   })
   const view = computed(() => typeof ui.active==='number' ? ui.views[ui.active] : ui.objects[ui.active])
   const worlds = computed<Choice[]>(() => [
@@ -178,12 +179,12 @@ export function workspace() {
   const host = window as Window & { saveResult?: string; saveWorkspace?: () => void; reloadWorkspace?: () => void }
   host.saveWorkspace = () => {
     host.saveResult = 'pending'
-    Promise.all([flush(),window.flushCreation?.()??true]).then(results=>host.saveResult=results.every(Boolean)?'ok':'error')
+    Promise.all([flush(),window.flushCreation?.()??true,window.flushChat?.()??true]).then(results=>host.saveResult=results.every(Boolean)?'ok':'error')
       .catch(()=>host.saveResult='error')
   }
   host.reloadWorkspace = () => { void refresh(); if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
-  changes.onreconnected(() => host.reloadWorkspace?.())
+  watch(connected, value => { if (value && loaded.value) host.reloadWorkspace?.() })
   void start()
   return { copies, discard, recordInput, ui, module, view, current, worlds, catalog, refresh, listing, catalogError,
-    browse, draft, flush, open, close, resize, editor, main, loaded, saveState }
+    browse, draft, flush, open, close, resize, editor, main, loaded, saveState, start }
 }

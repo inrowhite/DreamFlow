@@ -9,6 +9,7 @@ try {
     dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -o $stage
     if ($LASTEXITCODE) { throw '发布失败' }
     Copy-Item portable.md $stage
+    if ($version -like '0.1.0-alpha.4-preview.*') { Copy-Item Start-Preview.cmd $stage }
     $report = Join-Path (Split-Path $stage) 'smoke.log'
     $errors = Join-Path (Split-Path $stage) 'smoke-errors.log'
     $process = Start-Process -FilePath "$stage/DreamFlow.exe" -ArgumentList '--smoke' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $errors

@@ -65,6 +65,12 @@ public sealed class ModelCallExecutor : IDisposable
         }
     }
 
+    // 任务从 active 移除前，生成、业务回调和通知均已退出。
+    internal Task Completion(Guid id)
+    {
+        lock(sync) return active.TryGetValue(id,out var job)?job.Handle.Finished:Task.CompletedTask;
+    }
+
     internal void Stop(Guid id)
     {
         lock (sync) if (active.TryGetValue(id,out var job)) job.Stop.Cancel();
@@ -90,6 +96,7 @@ public sealed class ModelCallExecutor : IDisposable
         var request=plan.Request;
         var reply=new StringBuilder();
         int saved=0;
+        bool writeFailed=false;
         long checkpoint=0;
         Meter? usage=null;
         string? providerId=null;
@@ -110,6 +117,21 @@ public sealed class ModelCallExecutor : IDisposable
         {
             try { observe?.Invoke(value); }
             catch (Exception) { /* 已有独立恢复记录。业务观察者出错不能中止发送或结算。 */ }
+        }
+
+        bool Save(string text)
+        {
+            try
+            {
+                CallJournal.Append(profile,id,text,saved);
+                saved=text.Length;
+                return true;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                writeFailed=true;
+                return false;
+            }
         }
 
         try
@@ -146,25 +168,25 @@ public sealed class ModelCallExecutor : IDisposable
                 if (saved==reply.Length || Online && checkpoint!=0 && now-checkpoint<250) continue;
                 checkpoint=now;
                 var text=reply.ToString();
-                CallJournal.Append(profile,id,text,saved);
-                saved=reply.Length;
+                if (!Save(text)) break;
                 Publish(new(id,"streaming",text));
                 await Signal();
             }
-            if (!done) throw new EndOfStreamException();
+            if (!done && !writeFailed) throw new EndOfStreamException();
         }
         catch (Exception e) { (outcome,notice)=Failure(e,stop); }
         finally { if (acquired) slots.Release(); }
 
         // 先固定收件和用量，再独立结算。后续异常不能回到外发循环，也不能把完整收件降级成未知费用。
         var result=reply.ToString();
-        try { CallJournal.Append(profile,id,result,saved); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        // 追加失败可能已留下完整帧或半帧。不要重写，也不要把未经落盘确认的内容发给业务层。
+        if (writeFailed || !Save(result))
         {
+            result=result[..saved];
             outcome="失败";
-            notice="正文未能完整写入临时文件，请核对流水。";
+            notice=saved==0?"正文未能写入临时文件，请核对流水。":"正文未能完整写入，已保留先前保存的草稿，请核对流水。";
         }
-        var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result));
+        var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result),writeFailed?saved:null);
         try
         {
             var row=Store.Record(id,receipt);

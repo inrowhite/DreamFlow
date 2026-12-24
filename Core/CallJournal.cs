@@ -20,6 +20,7 @@ internal readonly record struct CallBody(BodyState State,string Text="")
 // 可丢弃的正文和必须保留的计量证据分开。文件名只从本地任务主键生成。
 internal static class CallJournal
 {
+    static readonly Encoding Utf8=new UTF8Encoding(false,true);
     internal const int MaxChars=16*1024*1024;
     internal static string FileName(Profile profile,Guid task) => Path.Combine(profile.Root,"Temp",$"model-{task:N}.parts");
     internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
@@ -39,6 +40,10 @@ internal static class CallJournal
     // 旧版试聊和中断草稿允许断尾。成功收件需要完整的文件和匹配的正文。
     internal static CallBody Read(string path,Guid id,CallReceipt? receipt=null)
     {
+        // 只有追加失败的草稿可指定最后一次确认的帧边界。成功收件始终校验整个文件。
+        int? saved=receipt?.SavedChars;
+        if (saved.HasValue && (receipt!.Outcome!="失败" || saved is <0 or >MaxChars))
+            return new(BodyState.Corrupt);
         try
         {
             using var file=File.OpenRead(path);
@@ -47,12 +52,12 @@ internal static class CallJournal
             using var reader=new BinaryReader(file);
             if (!reader.ReadBytes(16).SequenceEqual(id.ToByteArray())) return new(BodyState.Corrupt);
             var reply=new StringBuilder();
-            while (file.Position<file.Length)
+            while (file.Position<file.Length && reply.Length!=saved)
             {
                 int length=file.Length-file.Position>=4?reader.ReadInt32():0;
                 if (length>0 && length<=file.Length-file.Position && length<=3*(MaxChars-reply.Length))
                 {
-                    var part=Encoding.UTF8.GetString(reader.ReadBytes(length));
+                    var part=Utf8.GetString(reader.ReadBytes(length));
                     if (part.Length<=MaxChars-reply.Length)
                     {
                         reply.Append(part);
@@ -63,10 +68,12 @@ internal static class CallJournal
                 break;
             }
             string text=reply.ToString();
-            if (receipt!=null && (Hash(text)!=receipt.BodyHash || receipt.Outcome=="成功" && text.Length==0))
+            if (saved.HasValue && text.Length!=saved || receipt!=null &&
+                (Hash(text)!=receipt.BodyHash || receipt.Outcome=="成功" && text.Length==0))
                 return new(BodyState.Corrupt);
             return new(BodyState.Available,text);
         }
+        catch (DecoderFallbackException) { return new(BodyState.Corrupt); }
         catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
         { return new(BodyState.Missing); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

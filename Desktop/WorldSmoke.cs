@@ -6,17 +6,7 @@ namespace DreamFlow;
 
 static class WorldSmoke
 {
-    public static async Task Run(Form window, WebView2 web, Func<string,string,Task> expect, Profile profile)
-    {
-        Task<string> Js(string script) => web.ExecuteScriptAsync(script);
-        async Task Capture(string stage)
-        {
-            if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is not string prefix) return;
-            await Task.Delay(220);
-            using var file = File.Open(prefix+"."+stage+".png",FileMode.CreateNew);
-            await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
-        }
-        await Js("""
+    internal const string Helpers="""
             const el=s=>document.querySelector(s), tap=s=>el(s).click(),
               typeWorld=(s,v)=>{const f=el(s);f.value=v;f.dispatchEvent(new Event('input'));f.dispatchEvent(new Event('change'))},
               saveWorld=()=>tap('[data-save-world]'), listWorlds=()=>tap('nav button'),
@@ -35,8 +25,20 @@ static class WorldSmoke
                 else field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer}))
               },type)
             };
-            tap('aside .heading button');listWorlds()
-            """);
+            """;
+
+    public static async Task Run(Form window, WebView2 web, Func<string,string,Task> expect, Profile profile)
+    {
+        Task<string> Js(string script) => web.ExecuteScriptAsync(script);
+        async Task Capture(string stage)
+        {
+            if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is not string prefix) return;
+            await Task.Delay(220);
+            using var file = File.Open(prefix+"."+stage+".png",FileMode.CreateNew);
+            await web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
+        }
+        await Js(Helpers);
+        await Js("tap('aside .heading button');listWorlds()");
         await expect("!!el('[data-old-notes]') && !!el('.world-empty')","empty library with legacy notes");
         await Js("tap('[data-begin-person]')");
         await expect("!!el('.studio[open] [data-idea]') && !el('[data-idea]').value","start a character without creating a world");

@@ -16,6 +16,7 @@ sealed class Changes : Hub { }
 sealed class LocalServer : IDisposable
 {
     readonly WebApplication app;
+    internal Task NotifyChat()=>app.Services.GetRequiredService<IHubContext<Changes>>().Clients.All.SendAsync("chat");
     readonly ModelCallExecutor simulationCalls;
     readonly ModelCallExecutor onlineCalls;
     readonly ModelGateway gateway;
@@ -83,7 +84,12 @@ sealed class LocalServer : IDisposable
         var people = new People(profile);
         app.MapGet("/api/people", () => people.Read());
         app.MapGet("/api/identity", () => people.Read(true));
-        app.MapPost("/api/people", (PersonCommand command) => new { id = people.Apply(command) });
+        app.MapPost("/api/people", async (PersonCommand command,IHubContext<Changes> hub) =>
+        {
+            var id=people.Apply(command);
+            await hub.Clients.All.SendAsync("chat");
+            return new {id};
+        });
         app.MapPost("/api/people/preview", (KnowledgeRequest input) => CharacterProfiles.Preview(profile,input));
         app.MapPost("/api/people/review", (KnowledgeRequest input) => CharacterProfiles.Review(profile,input));
         var images = new Images(profile);
@@ -111,6 +117,37 @@ sealed class LocalServer : IDisposable
         var agents = new Agents(profile);
         var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
         simulationCalls=new(profile,new MockCompletions());
+        var chat=new PrivateChat(simulationCalls,NotifyChat);
+        chat.Recover();
+        var chats=app.MapGroup("/api/chat");
+        chats.MapGet("/list",()=>new {items=chat.List(),last=chat.Last(),enter=chat.EnterSends()});
+        chats.MapPost("/shortcut",([Microsoft.AspNetCore.Mvc.FromBody] bool enter)=>chat.SetEnter(enter));
+        chats.MapGet("/{id:guid}",(Guid id,long? before,long? after)=>chat.Page(id,before,after??0));
+        chats.MapPost("/open",(OpenChat input)=>new {id=chat.Open(input)});
+        chats.MapGet("/{id:guid}/copies",(Guid id)=>DraftJournal.ChatCopies(profile,id));
+        chats.MapPost("/{id:guid}/copies/{copy:guid}/discard",(Guid id,Guid copy)=>{
+            DraftJournal.DiscardChat(profile,id,copy);
+            return new {removed=true};
+        });
+        chats.MapPost("/input",(ChatEdit edit)=>chat.Edit(edit));
+        chats.MapPost("/position",(ChatPosition position)=>chat.Position(position));
+        chats.MapPost("/status",(ChatSend command)=>chat.Status(command));
+        chats.MapPost("/send",IResult (ChatSend send)=>{
+            try { return Results.Ok(chat.Send(send)); }
+            catch(CatalogError error)
+            {
+                if(chat.Status(send).State=="committed")throw;
+                return Results.BadRequest(new {error=error.Message,code="chat_rejected"});
+            }
+        });
+        chats.MapPost("/stop",IResult (ChatStop stop)=>{
+            try
+            {
+                bool stopped=chat.Stop(stop);
+                return Results.Ok(new {stopped,state=stopped?"stopped":"ended"});
+            }
+            catch(CatalogError) {return Results.BadRequest(new {stopped=false,state="forbidden",error="无法停止这个会话的回复。"});}
+        });
         gateway = new ModelGateway(simulationCalls, () => hub.Clients.All.SendAsync("trial"));
         var vault=new WindowsCredentials(profile);
         onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null));

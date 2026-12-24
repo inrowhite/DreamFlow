@@ -88,7 +88,7 @@ static class CreationSmoke
         await Js("tap('[data-cancel-choice]')");
         await expect("!el('.choice[open]') && el('[data-path=b]').checked","cancel retains selection");
         await Js("tap('[data-fuse]');tap('[data-confirm-choice]')");
-        await expect("el('[data-focus-text]')?.value.includes('制图师') && el('[data-records]').innerText.includes('1') && !el('.pending') && !el('[data-section=basic] textarea').value","changed direction without another call or field writes");
+        await expect("!!el('[data-leave]:enabled') && el('[data-focus-text]')?.value.includes('制图师') && el('[data-records]').innerText.includes('1') && !el('.pending') && !el('[data-section=basic] textarea').value","changed direction without another call or field writes");
         await Js("tap('[data-leave]')");
         await expect("!!el('[data-resume]') && !el('.studio')","keep direction draft");
         await Js("tap('[data-resume]')");
@@ -159,7 +159,8 @@ static class CreationSmoke
         await expect("el('[data-filled]')?.innerText.includes('陆照微') && !!el('[data-undo]:enabled')","filled names intended draft");
         await Capture("filled");
         await Js("tap('[data-undo]')");
-        await expect("!el('[data-undo]') && !el('[data-name]').value && !el('[data-section=basic] textarea').value && el('[data-section=history] textarea').value==='采纳后手改的经历'","undo just the last batch");
+        // 撤回会先替换文字，再异步刷新任务。按钮解锁后才可实际发起放弃。
+        await expect("!!el('.studio button.discard:enabled') && !el('[data-undo]') && !el('[data-name]').value && !el('[data-section=basic] textarea').value && el('[data-section=history] textarea').value==='采纳后手改的经历'","undo just the last batch");
         await Js("tap('.studio button.discard')");
         await expect("!!el('.studio [data-discard]:enabled')","discard confirmation ready");
         await Js("tap('.studio [data-discard]')");
@@ -279,7 +280,7 @@ static class CreationSmoke
         await Js("tap('[data-adopt=history]')");
         await expect("el('[data-section=history] textarea').value.includes('旧渡口') && !!el('[data-undo]:enabled')","replace only selected paragraph");
         await Js("tap('[data-undo]')");
-        await expect("!el('[data-undo]') && el('[data-section=history] textarea').value==='师姐曾救过她。' && el('[data-name]').value==='白芷'","recover omitted text with one undo");
+        await expect("!!el('[data-leave]:enabled') && !el('[data-undo]') && el('[data-section=history] textarea').value==='师姐曾救过她。' && el('[data-name]').value==='白芷'","recover omitted text with one undo");
         await Js("tap('[data-leave]')");
         await expect("!!el('[data-resume]') && !el('.studio')","keep restored manuscript");
         await Js("typeWorld('.search input','小麦')");
@@ -292,7 +293,7 @@ static class CreationSmoke
         await expect("document.querySelectorAll('[data-from-ledger]:enabled').length===1","ledger links only active draft");
         await Js("tap('[data-from-ledger]')");
         await expect("!!el('.studio[open] [data-job=CreateCharacter]') && el('.studio [data-name]').value==='白芷'","ledger opens corresponding task and draft");
-        await expect("el('[data-section=history] textarea')?.value==='师姐曾救过她。' && !el('[data-undo]')","resume restored text without volatile undo");
+        await expect("!!el('.studio button.discard:enabled') && el('[data-section=history] textarea')?.value==='师姐曾救过她。' && !el('[data-undo]')","resume restored text without volatile undo");
         await Js("tap('.studio button.discard')");
         await expect("!!el('.studio [data-discard]:enabled')","discard restored draft ready");
         await Js("tap('.studio [data-discard]')");

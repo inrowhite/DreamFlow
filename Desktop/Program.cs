@@ -10,7 +10,8 @@ static class Program
     {
         ApplicationConfiguration.Initialize();
         bool probe = args.Contains("--smoke-reopen");
-        bool smoke = probe || args.Contains("--smoke");
+        bool chatOnly = args.Contains("--chat-smoke");
+        bool smoke = probe || chatOnly || args.Contains("--smoke");
         try
         {
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html")))
@@ -21,6 +22,14 @@ static class Program
                 return 4;
             }
             if (probe) return Run(ReopenSmoke.ProfileForChild(), true, probe: true);
+            if(smoke)
+            {
+                var chat=new Profile(Directory.CreateTempSubdirectory("DreamFlow-private-").FullName);
+                var trial=Run(chat,true,chat:true);
+                if(trial!=0)return trial;
+                trial=Run(chat,true,true,chat:true);
+                if(trial!=0 || chatOnly)return trial;
+            }
             if (smoke)
             {
                 var empty = new Profile(Directory.CreateTempSubdirectory("DreamFlow-smoke-").FullName);
@@ -44,7 +53,7 @@ static class Program
     static FileStream Acquire(Profile profile, bool probe = false) => File.Open(Path.Combine(profile.Root, ".instance"),
         probe ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    static int Run(Profile profile, bool smoke, bool restart = false, bool probe = false, bool first = false)
+    static int Run(Profile profile, bool smoke, bool restart = false, bool probe = false, bool first = false, bool chat=false)
     {
         FileStream lease;
         try
@@ -77,7 +86,7 @@ static class Program
         Store.Initialize(profile);
         new Billing(profile).Recover();
         new Billing(profile,online:true).Recover();
-        if (smoke && !restart && !first)
+        if (smoke && !restart && !first && !chat)
         {
             using var seed = new Store(profile.Database);
             Workspace.Write(seed, "window", "{bad");
@@ -114,6 +123,8 @@ static class Program
             {
                 if (web != window.Web || e.Source != home.AbsoluteUri) return;
                 if (e.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
+                else if (e.WebMessageAsJson.StartsWith("\"chat:"))
+                    window.ReceiveChat(e.TryGetWebMessageAsString()["chat:".Length..]);
                 else if (e.WebMessageAsJson.StartsWith("\"creation:"))
                     window.ReceiveCreation(e.TryGetWebMessageAsString()["creation:".Length..]);
                 else if (e.WebMessageAsJson.StartsWith("\"credential:"))
@@ -171,7 +182,8 @@ static class Program
                     (window.DeviceDpi.ToString() != expected ||
                      double.Parse(ratio, System.Globalization.CultureInfo.InvariantCulture) != window.DeviceDpi / 96.0))
                     throw new InvalidOperationException("DPI mismatch");
-                if (first) await window.VerifyFirstRun();
+                if(chat) await window.VerifyChat(restart,server.NotifyChat);
+                else if (first) await window.VerifyFirstRun();
                 else if (restart)
                 {
                     if (!window.Ready) throw new InvalidOperationException();
