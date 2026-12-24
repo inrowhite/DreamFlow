@@ -9,7 +9,8 @@ static class Program
     static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
-        bool smoke = args.Contains("--smoke");
+        bool probe = args.Contains("--smoke-reopen");
+        bool smoke = probe || args.Contains("--smoke");
         try
         {
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html")))
@@ -18,6 +19,13 @@ static class Program
                 if (smoke) Console.Error.WriteLine(message);
                 else MessageBox.Show(message, "DreamFlow");
                 return 4;
+            }
+            if (probe) return Run(ReopenSmoke.ProfileForChild(), true, probe: true);
+            if (smoke)
+            {
+                var empty = new Profile(Directory.CreateTempSubdirectory("DreamFlow-smoke-").FullName);
+                var start = Run(empty, true, first: true);
+                if (start != 0) return start;
             }
             var profile = smoke ? new Profile(Directory.CreateTempSubdirectory("DreamFlow-smoke-").FullName) : Profile.Current;
             var code = Run(profile, smoke);
@@ -33,20 +41,34 @@ static class Program
         }
     }
 
-    static FileStream Acquire(Profile profile) => File.Open(Path.Combine(profile.Root, ".instance"),
-        FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    static FileStream Acquire(Profile profile, bool probe = false) => File.Open(Path.Combine(profile.Root, ".instance"),
+        probe ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    static int Run(Profile profile, bool smoke, bool restart = false)
+    static int Run(Profile profile, bool smoke, bool restart = false, bool probe = false, bool first = false)
     {
-        Directory.CreateDirectory(profile.Root);
         FileStream lease;
-        try { lease = Acquire(profile); }
-        catch (IOException)
+        try
         {
-            if (!smoke) MessageBox.Show("此资料库已打开或无法锁定，请检查托盘和目录权限。", "DreamFlow");
+            if (!probe) Directory.CreateDirectory(profile.Root);
+            lease = Acquire(profile, probe);
+        }
+        catch (IOException error) when (error.HResult == unchecked((int)0x80070020)) // ERROR_SHARING_VIOLATION
+        {
+            var response = InstanceActivation.Request(profile).GetAwaiter().GetResult();
+            if (response == ActivationResult.Opened) return 0;
+            if (probe) Console.Error.WriteLine(response);
+            if (!smoke) MessageBox.Show(InstanceActivation.Message(response), "DreamFlow");
             return 2;
         }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            if (!smoke) MessageBox.Show(error is UnauthorizedAccessException
+                ? "无法访问资料目录。请检查当前账户的文件夹读写权限，再重新打开 DreamFlow。"
+                : "无法使用资料目录。请检查目录位置、磁盘连接与剩余空间，再重新打开 DreamFlow。", "DreamFlow");
+            return probe && error is UnauthorizedAccessException ? 5 : 2;
+        }
         using var guard = lease;
+        if (probe) return 3; // 探针意外取得独占锁时立即失败，绝不初始化或打开资料库。
         if (smoke)
         {
             try { using var second = Acquire(profile); return 3; }
@@ -55,7 +77,7 @@ static class Program
         Store.Initialize(profile);
         new Billing(profile).Recover();
         new Billing(profile,online:true).Recover();
-        if (smoke && !restart)
+        if (smoke && !restart && !first)
         {
             using var seed = new Store(profile.Database);
             Workspace.Write(seed, "window", "{bad");
@@ -72,6 +94,7 @@ static class Program
         if (smoke) server.Verify(previous).GetAwaiter().GetResult();
         var home = server.Home;
         using var window = new Shell(smoke, profile);
+        using var activation = new InstanceActivation(profile);
         int result = 1;
         using var timeout = new System.Windows.Forms.Timer { Interval = 120000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
@@ -91,6 +114,8 @@ static class Program
             {
                 if (web != window.Web || e.Source != home.AbsoluteUri) return;
                 if (e.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
+                else if (e.WebMessageAsJson.StartsWith("\"creation:"))
+                    window.ReceiveCreation(e.TryGetWebMessageAsString()["creation:".Length..]);
                 else if (e.WebMessageAsJson.StartsWith("\"credential:"))
                 {
                     string command = e.TryGetWebMessageAsString();
@@ -136,6 +161,7 @@ static class Program
         {
             try
             {
+                _ = activation.Listen(window);
                 await Attach();
                 result = 0;
                 if (!smoke) return;
@@ -145,7 +171,8 @@ static class Program
                     (window.DeviceDpi.ToString() != expected ||
                      double.Parse(ratio, System.Globalization.CultureInfo.InvariantCulture) != window.DeviceDpi / 96.0))
                     throw new InvalidOperationException("DPI mismatch");
-                if (restart)
+                if (first) await window.VerifyFirstRun();
+                else if (restart)
                 {
                     if (!window.Ready) throw new InvalidOperationException();
                     Console.WriteLine("PASS delayed startup");

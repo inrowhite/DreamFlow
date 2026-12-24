@@ -18,6 +18,7 @@ public sealed class MockCompletions : ICompletions
 {
     static string Reply(CompletionRequest p)
     {
+        if (p.Scenario.StartsWith("create/",StringComparison.Ordinal)) return CreationOutput.Example(p.Scenario);
         var text=p.AgentId switch
         {
             "world" => "山中有一座听雨阁。每逢晨钟，阁前的云海就会显出一条只存在一炷香的石径。",

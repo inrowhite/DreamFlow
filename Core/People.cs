@@ -89,7 +89,7 @@ public sealed class People(Profile profile)
         return cardId;
     }
 
-    static Guid ChangeCard(Store db, PersonCommand cmd)
+    internal static Guid ChangeCard(Store db, PersonCommand cmd)
     {
         if (cmd.Action == "prototype")
         {

@@ -13,7 +13,7 @@ public record ReviewItem(Guid FragmentId,string Reason);
 
 public static class CharacterProfiles
 {
-    static readonly string[] Sections=["basic","appearance","personality","history","belief","speech","life"];
+    internal static readonly string[] Sections=["basic","appearance","personality","history","belief","speech","life"];
     internal static void Save(Store db, CardRevision revision, PersonCommand cmd, CardRevision? source)
     {
         var prior=source==null ? [] : db.ProfileFragments.Where(f=>f.RevisionId==source.Id).OrderBy(f=>f.Position).ToArray();

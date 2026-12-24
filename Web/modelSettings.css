@@ -1,0 +1,56 @@
+/* 模型接入、试聊和两个独立账本共用表单与反馈样式。 */
+.model-settings {
+  max-width:900px; min-width:0; padding:20px 0 36px; color:var(--body);
+  font-size:14px; line-height:1.6; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+  container-type:inline-size;
+}
+.model-settings :is(h2,h3,h4,b,strong) { color:var(--ink); font-weight:600 }
+.model-settings h2 { font-size:22px; margin:0 }
+.model-settings h3 { margin:0; font-size:18px }
+.model-settings p { margin:8px 0 12px; color:var(--secondary); line-height:1.65 }
+.model-settings .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center }
+.model-settings .row>select { flex:1 1 180px }
+.model-settings .end { margin-left:auto }
+.model-settings .grid { display:grid; gap:14px; grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr)) }
+.model-settings .grid>* { min-width:0 }
+.model-settings fieldset { min-width:0; border:0; margin:0; padding:0 }
+.model-settings label { display:grid; grid-template-columns:minmax(0,1fr); gap:6px; color:var(--body); min-width:0 }
+.model-settings label:has(input[type=checkbox]) { display:flex; align-items:center; gap:8px; cursor:pointer }
+.model-settings :is(input,select,textarea,button) {
+  font:inherit; border:1px solid var(--control); color:var(--ink); border-radius:8px;
+  padding:8px 12px; min-width:0; max-width:100%; accent-color:var(--accent)
+}
+.model-settings :is(input,select,textarea) { width:100%; min-height:40px; background:var(--input); margin:0 }
+.model-settings input[type=checkbox] { width:17px; height:17px; min-height:0; padding:0; flex-shrink:0 }
+.model-settings textarea { resize:vertical; line-height:1.75; font-size:16px }
+.model-settings button { min-height:36px; padding:6px 12px; background:var(--base); justify-content:center }
+.model-settings button:not(:disabled):hover { background:var(--hover); border-color:var(--accent) }
+.model-settings button[aria-pressed=true] { background:var(--selected); color:var(--ink); border-color:var(--accent) }
+.model-settings button.primary:not(:disabled) { background:var(--action); color:var(--on-action); border-color:var(--action); min-height:40px; font-weight:600 }
+.model-settings button.primary:not(:disabled):hover { background:var(--focus) }
+.model-settings button:disabled { cursor:default; color:var(--disabled); background:transparent; border-color:var(--edge) }
+.model-settings .link { color:var(--accent); border-color:transparent; background:transparent; padding:4px }
+.model-settings .tag { color:var(--accent); background:var(--selected); font-size:13px; padding:4px 8px; border-radius:6px }
+.model-settings .status { position:sticky; top:0; z-index:1; padding:10px 12px; margin:8px 0; background:var(--raised); border-radius:8px }
+.model-settings :is(.local,[role=status]) { color:var(--good) }
+.model-settings :is(.risk,[role=alert]) { color:var(--warn) }
+.model-settings .danger { color:var(--error) }
+.model-settings .group { padding-block:18px; border-top:1px solid var(--line) }
+.model-settings .panel { padding:16px; margin:14px 0; background:var(--base); border-radius:10px }
+.model-settings .stack { display:grid; grid-template-columns:minmax(0,1fr); gap:14px }
+.model-settings .stack>p { margin:0 }
+.model-settings .copy { white-space:pre-wrap; user-select:text; font-size:16px; line-height:1.8; margin:10px 0 }
+.model-settings summary { cursor:pointer; color:var(--accent); padding:6px 0 }
+.model-settings details[open]>summary { margin-bottom:8px }
+.model-settings :focus-visible { outline:2px solid var(--focus); outline-offset:2px }
+.model-settings :is(button,input,select,textarea,summary) { scroll-margin-block:80px 120px }
+@container (max-width:540px) {
+  .model-settings .row { gap:8px }
+  .model-settings .panel { padding:12px }
+  .model-settings .grid { grid-template-columns:minmax(0,1fr) }
+}
+@media(max-height:600px) {
+  .model-settings { padding-top:10px }
+  .model-settings .group { padding-block:12px }
+  .model-settings .status { position:static }
+}

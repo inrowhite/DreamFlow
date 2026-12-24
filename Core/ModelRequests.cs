@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter }
 
 public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control);
 public record ProfileScope(Guid WorldId,Guid BranchId,Guid InstanceId,Guid[] Viewers);
@@ -29,13 +29,15 @@ internal sealed class CallPlan
     public CompletionRequest Request { get; }
     public Quote Quote { get; }
     public string Digest { get; }
+    internal CreationContract? Creation { get; }
 
-    internal CallPlan(Guid operationId,CallOwner owner,CompletionRequest request,Quote quote)
+    internal CallPlan(Guid operationId,CallOwner owner,CompletionRequest request,Quote quote,CreationContract? creation=null)
     {
         OperationId=operationId;
         Owner=owner;
         Request=request;
         Quote=quote;
+        Creation=creation;
         Digest=Fingerprint();
     }
 
@@ -46,12 +48,13 @@ internal sealed class CallPlan
     {
         // 不共享可变的消息、参与者或片段数组。
         var copy=new CallPlan(OperationId,JsonSerializer.Deserialize<CallOwner>(JsonSerializer.SerializeToUtf8Bytes(Owner))!,
-            Request with {Messages=[..Request.Messages]},Quote);
+            Request with {Messages=[..Request.Messages]},Quote,
+            Creation==null?null:JsonSerializer.Deserialize<CreationContract>(JsonSerializer.SerializeToUtf8Bytes(Creation)));
         if (copy.Digest!=Digest) throw new CatalogError("预览内容已变化，请重新核对。");
         return copy;
     }
 
-    internal void Verify(Store db,bool online)
+    internal void Verify(Store db,bool online,Billing? ledger=null)
     {
         var r=Quote.Request;
         var agent=Agents.Load(db);
@@ -71,6 +74,14 @@ internal sealed class CallPlan
             if (model==null || !Request.Probe && (Request.Stream && !model.Streaming || Request.Json && !model.Structured))
                 throw new CatalogError("目标模型或能力已变化。");
         }
+        if (CreationStudio.IsCreation(Owner.Purpose))
+        {
+            if (Creation==null || ledger==null || Owner.Source!=null || r.Background || online!=(r.Provider!=Guid.Empty))
+                throw new CatalogError("创作请求缺少正式预览。");
+            CreationStudio.Verify(db,this,ledger);
+            return;
+        }
+        if (Creation!=null) throw new CatalogError("用途与草稿不符。");
         if (!Request.Probe && (selected.Output!=Request.Output || selected.Json!=Request.Json ||
             selected.Temperature!=Request.Temperature || r.Input>selected.Context-r.Output))
             throw new CatalogError("生成参数与 Agent 配置不符。");

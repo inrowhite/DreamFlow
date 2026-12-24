@@ -1,9 +1,7 @@
 import { watch, type Ref } from 'vue'
 import { connected } from './service'
+import type { Entry } from './modelSettings'
 
-export type Quote={providerRevision:string,service:string,request:{id:string,provider:string,model:string,test:string|null,input:number,output:number},
-  estimate:number,needsConfirmation:boolean,price:{accounting:string,kind:string}}
-export type Entry={day:string,outcome:string,state:string,tokens:{manual:boolean}|null,details:{quote:Quote,started:string}}
 const tests=[{id:'plain',label:'普通文本'},{id:'stream',label:'流式输出'},{id:'json',label:'结构化 JSON'}]
 
 export function verification(entries:Entry[],provider?:{id:string,revision:string},model?:string){

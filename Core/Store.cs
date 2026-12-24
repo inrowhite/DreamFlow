@@ -15,6 +15,8 @@ public sealed class Store(string file) : DbContext
     public DbSet<Setting> Settings => Set<Setting>();
     public DbSet<ProviderRow> Providers => Set<ProviderRow>();
     public DbSet<ModelCall> ModelCalls => Set<ModelCall>();
+    public DbSet<CreationDraft> CreationDrafts => Set<CreationDraft>();
+    public DbSet<CreationJob> CreationJobs => Set<CreationJob>();
     public DbSet<Charge> Charges(bool online) => Set<Charge>(online ? "OnlineCharges" : "SimulationCharges");
     public DbSet<SourceLink> Sources => Set<SourceLink>();
     public DbSet<World> Worlds => Set<World>();
@@ -64,6 +66,7 @@ public sealed class Store(string file) : DbContext
             charges.HasIndex(x=>x.Day);
         }
         CallSchema.Configure(model);
+        CreationSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

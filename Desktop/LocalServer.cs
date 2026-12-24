@@ -65,7 +65,12 @@ sealed class LocalServer : IDisposable
             if (Interlocked.Exchange(ref slowStart, 0) == 1) await Task.Delay(8200);
             return new { version = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(LocalServer).Assembly.Location).ProductVersion?.Split('+')[0], directory = profile.Root };
         });
-        app.MapGet("/api/recovery", () => DraftJournal.Read(profile));
+        app.MapGet("/api/recovery", () => DraftJournal.Read(profile).Concat(DraftJournal.ReadCreation(profile)));
+        app.MapPost("/api/creation/recovery/{id:guid}/discard", (Guid id) =>
+        {
+            DraftJournal.Discard(profile,id,creation:true);
+            return Results.Ok(new { removed=true });
+        });
         app.MapPost("/api/recovery/{id:guid}/discard", (Guid id) =>
         {
             DraftJournal.Discard(profile, id);
@@ -111,6 +116,23 @@ sealed class LocalServer : IDisposable
         onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null));
         online=new ModelGateway(onlineCalls,
             ()=>verify ? Task.CompletedTask : hub.Clients.All.SendAsync("onlineTrial"));
+        var studio=new CreationStudio(simulationCalls,onlineCalls,()=>hub.Clients.All.SendAsync("creation"));
+        var creation=app.MapGroup("/api/creation");
+        creation.MapGet("/list/{kind}",(string kind)=>studio.List(kind));
+        creation.MapGet("/links",studio.Links);
+        creation.MapGet("/{id:guid}",(Guid id)=>studio.Read(id));
+        creation.MapPost("/draft",(DraftEdit edit)=>studio.Write(edit));
+        creation.MapPost("/preview",(CreationInput input)=>studio.Preview(input));
+        creation.MapPost("/start",(CreationApproval approval)=>new {task=studio.Generate(approval)});
+        creation.MapPost("/{id:guid}/stop/{task:guid}",(Guid id,Guid task)=>{
+            studio.Stop(id,task);
+            return new {stopping=true};
+        });
+        creation.MapGet("/{id:guid}/results",(Guid id)=>studio.Results(id));
+        creation.MapPost("/decide",(CreationDecision decision)=>studio.Decide(decision));
+        creation.MapPost("/undo",(UndoFill change)=>studio.Undo(change));
+        creation.MapPost("/save",(DraftKey key)=>new {id=studio.Close(key,true)});
+        creation.MapPost("/discard",(DraftKey key)=>new {id=studio.Close(key,false)});
         MapTrial("/api/online/trial",online);
         app.MapGet("/api/agents", agents.Read);
         app.MapPost("/api/agents", (AgentEdit edit) => agents.Edit(edit));

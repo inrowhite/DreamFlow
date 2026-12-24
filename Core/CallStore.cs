@@ -44,13 +44,15 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             return (prior,false);
         }
         if (online && !confirmed) throw new CatalogError("请先确认本次在线发送。");
-        plan.Verify(db,online);
+        plan.Verify(db,online,ledger);
         var origin=new CallOrigin(plan.OperationId,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),plan.Owner,
             online?"explicit":plan.Quote.Request.Background?"simulation-budget":confirmed?"simulation-confirmed":"simulation");
         var charge=ledger.Reserve(db,plan.Quote,confirmed,origin);
         var row=new ModelCall(origin.TaskId,origin.OperationId,origin.AttemptId,origin.ResultId,
             online?charge.Id:null,online?null:charge.Id,plan.Digest,charge.Details.Started);
         db.ModelCalls.Add(row);
+        if(plan.Creation is {} creation)
+            db.CreationJobs.Add(new(row.Id,creation.Input.Id,JsonSerializer.Serialize(creation),CreationStudio.Original(db,creation)));
         return (row,true);
     });
 
@@ -59,7 +61,7 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var row=Load(db,task);
         if (row.Stage!="reserved" || row.Digest!=plan.Digest) throw new CatalogError("不能重复发送。");
         var charge=ChargeFor(db,row);
-        plan.Verify(db,online);
+        plan.Verify(db,online,ledger);
         ledger.Recheck(db,charge);
         token.ThrowIfCancellationRequested();
         ledger.Dispatch(db,row.ChargeId);
@@ -94,7 +96,8 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         JsonSerializer.Deserialize<CallReceipt>(row.Receipt) ?? throw new JsonException();
 
     static bool Current(Store db,Charge charge) =>
-        CallPlan.Current(db,charge.Details.Origin!.Owner,charge.Details.Quote);
+        CallPlan.Current(db,charge.Details.Origin!.Owner,charge.Details.Quote) &&
+        CreationStudio.Current(db,charge.Details.Origin);
 
     internal ModelCall Complete(Guid task,CallReceipt receipt,BodyState body=BodyState.Available) => Writes.Run(profile,db=>
     {
@@ -121,7 +124,7 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             if (row.ResultState!="candidate" || row.Receipt!=snapshot.Receipt) return false;
             var charge=ChargeFor(db,row);
             var owner=charge.Details.Origin!.Owner;
-            if (owner.Purpose is CallPurpose.Trial or CallPurpose.Compatibility)
+            if (owner.Purpose is not (CallPurpose.SampleDraft or CallPurpose.SampleReview))
                 throw new CatalogError("试运行不能写入业务资料。");
             bool valid=body.State==BodyState.Available && Current(db,charge) && eligible(db,owner);
             if (valid) write(db,owner,body.Text);

@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace DreamFlow.Core;
 
 // 每个页面实例只更新自己的恢复副本。写入串行，积压时只保留最新快照。
-public sealed class DraftJournal(Profile profile)
+public sealed class DraftJournal(Profile profile, bool creation=false)
 {
     readonly object gate = new();
     readonly Guid id = Guid.NewGuid();
@@ -11,8 +11,9 @@ public sealed class DraftJournal(Profile profile)
     string? latest;
     public bool Failed { get; private set; }
 
-    static string Folder(Profile profile) => Path.Combine(profile.Root, "Recovery");
-    static string FileName(Profile profile, Guid id) => Path.Combine(Folder(profile), $"{id:N}.json");
+    static string Folder(Profile profile,bool creation) => creation?Path.Combine(profile.Root,"Recovery","Creation"):
+        Path.Combine(profile.Root,"Recovery");
+    static string FileName(Profile profile, Guid id,bool creation) => Path.Combine(Folder(profile,creation), $"{id:N}.json");
 
     public void Queue(string json)
     {
@@ -36,11 +37,11 @@ public sealed class DraftJournal(Profile profile)
             }
             try
             {
-                var path = FileName(profile, id);
+                var path = FileName(profile, id,creation);
                 if (json == "null") File.Delete(path);
                 else
                 {
-                    Directory.CreateDirectory(Folder(profile));
+                    Directory.CreateDirectory(Folder(profile,creation));
                     File.WriteAllText(path + ".new", json);
                     File.Move(path + ".new", path, true);
                 }
@@ -57,13 +58,14 @@ public sealed class DraftJournal(Profile profile)
         return (pending?.Wait(limit) ?? true) && !Failed;
     }
 
-    public record Copy(Guid Id, DateTime Time, Dictionary<string,string> Texts);
+    public record Copy(Guid Id, DateTime Time, Dictionary<string,string> Texts,string? Kind=null,Guid? DraftId=null,bool Newer=false);
 
-    public static List<Copy> Read(Profile profile)
+    public static List<Copy> Read(Profile profile) => Read(profile,false);
+    static List<Copy> Read(Profile profile,bool creation)
     {
         var result = new List<Copy>();
-        if (!Directory.Exists(Folder(profile))) return result;
-        foreach (var file in Directory.EnumerateFiles(Folder(profile), "*.json"))
+        if (!Directory.Exists(Folder(profile,creation))) return result;
+        foreach (var file in Directory.EnumerateFiles(Folder(profile,creation), "*.json"))
         {
             if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(file), "N", out var key)) continue;
             try
@@ -76,5 +78,23 @@ public sealed class DraftJournal(Profile profile)
         return result.OrderByDescending(item => item.Time).ToList();
     }
 
-    public static void Discard(Profile profile, Guid id) => File.Delete(FileName(profile, id));
+    // 仅向作者展示待核对文字。没有写入手稿、恢复授权、恢复图片或重新发送的入口。
+    public static List<Copy> ReadCreation(Profile profile)
+    {
+        var result=new List<Copy>();
+        using var db=new Store(profile.Database);
+        foreach(var copy in Read(profile,true))
+        {
+            var fields=copy.Texts;
+            if(!fields.Remove("id",out var id) || !Guid.TryParse(id,out var key) || key==Guid.Empty ||
+                !fields.Remove("revision",out var rev) || !Guid.TryParse(rev,out var revision) ||
+                !fields.Remove("kind",out var kind) || kind is not ("person" or "world") || fields.Count==0) continue;
+            var row=db.CreationDrafts.Find(key);
+            if(row==null && revision!=Guid.Empty || row!=null && (row.Kind!=kind || row.Data==null)) continue;
+            result.Add(copy with {Kind=kind,DraftId=key,Newer=row!=null && row.Revision!=revision});
+        }
+        return result;
+    }
+
+    public static void Discard(Profile profile, Guid id,bool creation=false) => File.Delete(FileName(profile, id,creation));
 }

@@ -52,9 +52,8 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         };
     }
 
-    internal static HttpRequestMessage Create(CompletionRequest plan)
+    internal static Dictionary<string,object> Payload(CompletionRequest plan)
     {
-        var request=new HttpRequestMessage(HttpMethod.Post,plan.Address+"/chat/completions");
         var preset=ProviderDirectory.Match(plan.Address)?.Code;
         var body=new Dictionary<string,object> {
             ["model"]=plan.Target.Model,
@@ -74,7 +73,13 @@ public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> 
         }
         if (plan.Stream) body["stream_options"]=new { include_usage=true };
         if (plan.Json) body["response_format"]=new { type="json_object" };
-        request.Content=JsonContent.Create(body,options:JsonSerializerOptions.Web);
+        return body;
+    }
+
+    internal static HttpRequestMessage Create(CompletionRequest plan)
+    {
+        var request=new HttpRequestMessage(HttpMethod.Post,plan.Address+"/chat/completions");
+        request.Content=JsonContent.Create(Payload(plan),options:JsonSerializerOptions.Web);
         request.Headers.Accept.Add(new(plan.Stream?"text/event-stream":"application/json"));
         return request;
     }

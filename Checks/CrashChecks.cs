@@ -33,6 +33,7 @@ static class CrashChecks
         var p=new Profile(root);
         Store.Initialize(p);
         new Billing(p).Recover();
+        if(stage.StartsWith("studio-")) await CreationCrash.Child(p,stage[7..]);
         if (stage=="multiple")
         {
             await Multiple(p);
@@ -96,7 +97,7 @@ static class CrashChecks
 
     public static async Task Run(Profile parent,Action<bool,string> check)
     {
-        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"})
+        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"}.Concat(CreationCrash.Stages))
         {
             var root=Path.Combine(parent.Root,"crash-"+stage);
             var p=new Profile(root);
@@ -119,6 +120,11 @@ static class CrashChecks
                 finally { if(!child.HasExited)child.Kill(); }
             }
             await Launch(stage);
+            if(stage.StartsWith("studio-"))
+            {
+                await CreationCrash.Verify(p,stage[7..],()=>Launch("recover"),check);
+                continue;
+            }
             if(stage=="partial")
             {
                 using var db=new Store(p.Database);

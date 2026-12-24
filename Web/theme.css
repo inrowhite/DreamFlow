@@ -1,0 +1,28 @@
+/* 与 design/design-system/MASTER.md 同步。Naive UI 在 App 根节点读取同一套色值。 */
+:root {
+  color-scheme:dark;
+  --canvas:#11141d; --base:#171b26; --raised:#202535; --input:#121722;
+  --hover:#292e40; --selected:#332d4d; --line:#30374a; --edge:#49516a; --control:#79839c;
+  --ink:#edf0f8; --body:#d3daea; --secondary:#b3bcd0; --muted:#99a4bb; --disabled:#818ba3;
+  --accent:#bea5ff; --action:#bba1ff; --action-hover:#cfbbff; --on-action:#201536; --focus:#dfceff;
+  --good:#78d7bb; --warn:#efc583; --error:#ff9eaa;
+  --song:"STZhongsong","SimSun",serif;
+  --ui:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  --page:clamp(20px,3.3vw,56px); --gap:clamp(24px,3.6vw,64px);
+  --radius:8px; --card-radius:14px; --space:16px;
+  scrollbar-color:#555f76 transparent;
+}
+* {scrollbar-width:thin}
+button,input,select,textarea {accent-color:var(--accent)}
+button:focus-visible,select:focus-visible,textarea:focus-visible,input:focus-visible,
+summary:focus-visible,[tabindex="0"]:focus-visible,a:focus-visible {
+  outline:2px solid var(--focus);outline-offset:2px;scroll-margin:8px
+}
+summary {cursor:pointer}
+@media(prefers-reduced-motion:no-preference){
+  button {transition:background-color .14s,border-color .14s,color .14s}
+}
+@media(forced-colors:active){
+  button,input,textarea,select {outline:1px solid ButtonText}
+  [aria-current=true],[aria-pressed=true],.tabs .selected {outline:2px solid Highlight}
+}

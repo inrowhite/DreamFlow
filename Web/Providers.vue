@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Plus, KeyRound, Play, Trash2, Server } from '@lucide/vue'
+import { Plus, KeyRound, Play, Trash2, Server, Feather, ArrowRight } from '@lucide/vue'
 import { api, connected, changes } from './service'
-import { verification, type Entry } from './verification'
+import { verification } from './verification'
+import { type Entry, type SettingsSection } from './modelSettings'
+import './modelSettings.css'
 
 const props=defineProps<{visible:boolean}>()
+const emit=defineEmits<{navigate:[section:SettingsSection]}>()
 const entries=ref<Entry[]>()
 let generation=0
 async function refreshReport(){
@@ -78,6 +81,14 @@ const original = computed(() => list.value.find(p => p.id===draft.value.id) ?? p
 const dirty = computed(() => JSON.stringify(draft.value.spec)!==JSON.stringify(original.value.spec))
 const saved = computed(() => !dirty.value && draft.value.id!==empty)
 const spec = computed(() => draft.value.spec)
+const setup = computed(()=>{
+  if(dirty.value)return '保存当前修改后，再到在线调用设置预算和试聊。'
+  if(!saved.value)return '选择内置服务，或填写自定义名称和 HTTPS 地址后保存。'
+  if(!draft.value.configured)return '请先为此服务设置本机密钥。'
+  if(!spec.value.models.length)return '请添加一个聊天模型，核对计价方式后保存。'
+  if(spec.value.models.every(m=>m.pricing==='unknown'))return '模型价格未知，请核对一个模型的价格或保守上限。'
+  return '已配置密钥和模型价格。请到在线调用核对限额与接收服务。'
+})
 const message = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -153,14 +164,26 @@ onMounted(() => {
 })
 onUnmounted(() => bridge?.removeEventListener('message',received))
 watch(connected, ok => { if (ok && !dirty.value) void run(()=>load(draft.value.id)) })
-watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'sync'})
+watch(spec, () => { message.value=error.value=''; removing.value=false }, {deep:true,flush:'sync'})
 </script>
 
 <template>
-  <section class="providers">
+  <section class="providers model-settings">
     <h2>模型供应商</h2>
-    <p>选择内置供应商，在本机窗口输入 API Key。此处只读取模型列表。真实试聊需在「在线调用」中单独确认。</p>
+    <div class="panel row">
+      <div>
+        <b class="local">本地示例 · 不扣费</b>
+        <p>用固定回复体验试聊，无需配置模型或密钥。</p>
+      </div>
+      <button class="end" :class="{primary:!list.length&&!dirty}" data-local-path :disabled="busy||dirty" @click="emit('navigate','agents')"><Feather/>去本地试聊</button>
+    </div>
     <fieldset :disabled="busy || !connected">
+      <div class="row">
+        <h3>接入在线服务</h3><b class="risk">真实调用可能计费</b>
+        <button class="link end" data-online-path :disabled="dirty" @click="emit('navigate','online')">在线预算与试聊<ArrowRight/></button>
+      </div>
+      <p>{{setup}}</p>
+      <p>密钥只在 Windows 窗口录入。联网获取列表会向选定服务发出鉴权请求，不发送作品。在线试聊另行确认。</p>
       <div class="presets">
         <button v-for="p in presets" :key="p.code" :data-preset="p.code" :disabled="dirty"
           :title="p.address" :aria-pressed="draft.id===linked(p)?.id" @click="choose(p)">
@@ -177,13 +200,14 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
         <button @click="run(()=>load(draft.id))">{{dirty?'放弃更改并刷新':'刷新'}}</button>
       </div>
       <form autocomplete="off" @submit.prevent="save">
-        <div class="card">
+        <div class="group">
           <div v-if="builtIn && original.spec.name===builtIn.name" class="row"><strong>{{builtIn.name}}</strong>{{spec.address}}</div>
           <div v-else class="grid">
             <label>供应商名称<input data-name v-model.trim="spec.name" required maxlength="60" placeholder="例如，测试服务"></label>
             <label>服务根地址<input data-address v-model.trim="spec.address" required type="url" maxlength="512" placeholder="https://example.com/v1"></label>
           </div>
-          <p>配置随备份保存。请勿在地址或其他配置中填写密钥。</p>
+          <p v-if="saved">配置版本 {{draft.revision}}</p>
+          <p v-else>配置随备份保存。请勿在地址或其他配置中填写密钥。</p>
           <p v-if="draft.configured && spec.address!==original.spec.address" role="alert">保存新地址后将移除旧凭据，请重新配置。</p>
           <div class="row">
             <span>{{draft.configured?'本机已配置凭据':'未配置凭据'}}</span>
@@ -193,9 +217,9 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
           </div>
           <p>{{builtIn?'仅向上述官方地址发送密钥。':'保存供应商后可在 Windows 窗口录入。'}}密钥不随备份迁移。</p>
         </div>
-        <div v-if="found.length && saved" ref="selector" class="card">
+        <div v-if="found.length && saved" ref="selector" class="panel">
           <div class="row"><b>可选模型 · {{results.length}} / {{found.length}}</b>
-            <input data-filter type="text" v-model="filter" aria-label="筛选模型" placeholder="筛选模型 ID" @keydown.enter.prevent>
+            <input data-filter type="text" v-model="filter" aria-label="筛选模型" placeholder="筛选模型 ID" @keydown.enter="!$event.isComposing&&$event.preventDefault()">
           </div>
           <p>列表可能包含非聊天模型。能力与价格仍需核对，已有配置不会被覆盖。</p>
           <div class="matches">
@@ -206,39 +230,51 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
             </label>
             <p v-if="!results.length">没有匹配的模型，可修改关键词或手动添加。</p>
           </div>
+          <p v-if="picked.length+spec.models.length>=100" role="alert">每家最多 100 个模型。移除已有模型或取消勾选后可重新选择。</p>
           <button data-import type="button" class="primary" :disabled="!picked.length" @click="addSelected">添加并保存所选模型（{{picked.length}}）</button>
         </div>
         <div class="row"><h3>模型 · {{spec.models.length}}</h3>
           <button type="button" data-add :disabled="spec.models.length>=100" @click="spec.models.push(model())"><Plus/>添加模型</button>
         </div>
-        <article v-for="(m,i) in spec.models" :key="i" class="card">
+        <article v-for="(m,i) in spec.models" :key="i" class="group stack">
           <div class="row">
-            <strong><Server/>模型 {{i+1}}</strong><small data-verification>{{status(m.modelId)}}</small>
-            <button type="button" @click="spec.models.splice(i,1)"><Trash2/>移除</button>
+            <b class="row"><Server/>模型 {{i+1}}</b>
+            <button class="end" type="button" :aria-label="'移除模型 '+(m.modelId||i+1)" @click="spec.models.splice(i,1)"><Trash2/>移除</button>
           </div>
+          <small data-verification>{{status(m.modelId)}}</small>
           <div class="grid">
             <label>模型 ID<input data-model v-model.trim="m.modelId" required maxlength="160" placeholder="模型标识"></label>
-            <label>温度<input type="number" min="0" max="2" step="any" required v-model.number="m.temperature"></label>
-            <label>上下文长度（Token）<input type="number" min="2" max="100000000" required v-model.number="m.context"></label>
-            <label>模型输出上限（单次由 Agent 设置）<input type="number" min="1" :max="m.context-1" required v-model.number="m.output"></label>
             <label>计价方式<select v-model="m.pricing" @change="m.inputPrice=m.outputPrice=m.cachePrice=null">
               <option value="unknown">未知价</option><option value="free">明确零价</option>
               <option value="priced">已知单价</option><option value="ceiling">保守单价上限</option>
             </select></label>
             <label>每百万 Token 币种<select v-model="m.currency"><option>CNY</option><option>USD</option></select></label>
             <template v-if="['priced','ceiling'].includes(m.pricing)">
-              <label>输入单价<input type="number" min="0" step="any" required v-model.number="m.inputPrice"></label>
-              <label>输出单价<input type="number" min="0" step="any" required v-model.number="m.outputPrice"></label>
-              <label>缓存命中单价（可选）<input type="number" min="0" step="any" :value="m.cachePrice"
+              <label>输入单价<input type="number" min="0" max="100000000" step="0.00000001" required v-model.number="m.inputPrice"></label>
+              <label>输出单价<input type="number" min="0" max="100000000" step="0.00000001" required v-model.number="m.outputPrice"></label>
+              <label>缓存命中单价（可选）<input type="number" min="0" max="100000000" step="0.00000001" :value="m.cachePrice"
                 @input="m.cachePrice=($event.target as HTMLInputElement).value===''?null:Number(($event.target as HTMLInputElement).value)"></label>
             </template>
           </div>
-          <div class="row capabilities">声明能力
-            <label><input type="checkbox" v-model="m.streaming">流式</label>
-            <label><input type="checkbox" v-model="m.structured">结构化输出</label>
-            <label><input type="checkbox" v-model="m.usage">返回用量</label>
-          </div>
-          <label>内置指令说明<input maxlength="2000" v-model="m.instructions" placeholder="可选，记录服务限制"></label>
+          <p v-if="m.pricing==='unknown'" class="risk">未知价可先保存，核实计价方式后才能试算或在线调用。</p>
+          <p v-else-if="m.pricing!=='free'">每百万 Token 的单价为 0 到 100000000，最多 8 位小数。全部免费请选「明确零价」。</p>
+          <label>模型输出上限（Token）<input type="number" min="1" :max="m.context-1" required v-model.number="m.output"></label>
+          <p v-if="m.output<1||m.output>=m.context||!Number.isInteger(m.output)" role="alert">输出上限须为整数，至少 1 Token，少于上下文 {{m.context}} Token。</p>
+          <details>
+            <summary>高级设置 · 上下文 {{m.context}} Token · 温度 {{m.temperature}} · 能力声明与说明</summary>
+            <div class="stack">
+              <div class="grid">
+                <label>温度（0 到 2）<input type="number" min="0" max="2" step="any" required v-model.number="m.temperature"></label>
+                <label>上下文长度（2 到 100000000 Token）<input type="number" min="2" max="100000000" required v-model.number="m.context"></label>
+              </div>
+              <div class="row">声明能力
+                <label><input type="checkbox" v-model="m.streaming">流式</label>
+                <label><input type="checkbox" v-model="m.structured">结构化输出</label>
+                <label><input type="checkbox" v-model="m.usage">返回用量</label>
+              </div>
+              <label>内置指令说明<input maxlength="2000" v-model="m.instructions" placeholder="可选，记录服务限制"></label>
+            </div>
+          </details>
         </article>
         <div class="actions">
           <p v-if="dirty">配置尚未保存，离开设置前请先保存。</p>
@@ -249,8 +285,8 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
           </div>
           <div v-else class="row">
             <button class="primary" data-save :disabled="!dirty">保存配置</button>
-            <button type="button" data-simulate :disabled="!saved" @click="simulate"><Play/>模拟测试</button>
-            <button type="button" data-delete :disabled="!saved" @click="removing=true">删除供应商</button>
+            <button type="button" data-simulate :disabled="!saved" @click="simulate"><Play/>模拟测试 · 不扣费</button>
+            <button type="button" class="danger end" data-delete :disabled="!saved" @click="removing=true">删除供应商</button>
           </div>
         </div>
       </form>
@@ -259,30 +295,14 @@ watch(spec, () => { message.value=''; removing.value=false }, {deep:true,flush:'
 </template>
 
 <style scoped>
-.providers { max-width:860px; min-width:0; padding-top:12px; overflow-wrap:anywhere }
-fieldset { min-width:0; border:none; padding:0; margin:0 }
-.row { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
-.row>select { flex:1; min-width:120px }
-.presets { display:grid; grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); gap:9px; margin:18px 0 }
-.presets button { display:grid; gap:4px; text-align:left; padding:12px; background:#1b1e29 }
-.presets [aria-pressed=true] { border-color:#b398ff; background:#33294d }
-.presets span { font-size:12px; color:#b9bed3 }
+.providers>.panel p { margin:4px 0 0 }
+.presets { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr)); gap:8px; margin:16px 0 }
+.presets button { display:grid; gap:4px; justify-content:start; text-align:left; padding:12px }
+.presets span { font-size:13px; color:var(--secondary) }
 .matches { display:grid; gap:8px; margin:12px 0; max-height:240px; overflow:auto }
-.matches label { display:flex; align-items:center; padding:6px; cursor:pointer }
-.card { margin:12px 0; background:#1a1e29; border:1px solid #373d50; padding:18px; border-radius:10px }
-.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr)); gap:16px }
-article .row { margin:0 0 16px }
-article .capabilities { margin:18px 0 }
-label { display:grid; gap:7px; color:#cbd0e1; min-width:0 }
-.capabilities label { display:flex; align-items:center }
-input,select { background:#11141d; border:1px solid #454b60; border-radius:6px; padding:9px; color:inherit; min-width:0; font:inherit; accent-color:#b398ff }
-button { border:1px solid #42465b; color:#e1dbf8 }
-button:hover { border-color:#b398ff }
-button:disabled { opacity:.46; cursor:default }
-small { font:13px "Microsoft YaHei UI"; padding:4px 9px; color:#cbb4ff; border-radius:6px; background:#33294d }
-.primary { background:#b398ff; color:#16101f; font-weight:600 }
-.danger { color:#ffadad }
-.actions { position:sticky; bottom:0; background:#11131a; padding:10px 0; border-top:1px solid #373d50; margin-top:12px }
+.matches label { padding:6px }
+small { font-size:13px; color:var(--accent) }
+.actions { position:sticky; bottom:0; background:var(--canvas); padding:12px 0; border-top:1px solid var(--line); margin-top:12px }
 .actions p { margin:0 0 10px }
-[role=status] { color:#a6dfcb }
+@media(max-height:530px) { .actions { position:static } }
 </style>

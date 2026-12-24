@@ -12,7 +12,8 @@ static class SchemaChecks
     const string Tables = """
         ('Worlds','WorldRevisions','Branches','LifeEnvironments','WorldOperations',
          'CharacterCards','CardRevisions','ProfileFragments','Instances','InitialRelations',
-         'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures','ModelCalls')
+         'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures','ModelCalls',
+         'CreationDrafts','CreationJobs')
         """;
 
     static IEnumerable<string> Read(SqliteConnection connection, string query)
@@ -66,7 +67,7 @@ static class SchemaChecks
         var contract = Contract(expected);
         check(contract.Count(x=>x.Contains("|CHECK("))==16,"sixteen model checks including instance purpose and call lifecycle");
         string[]? baseline = null;
-        foreach (var from in new[]{0,5,6,7,8,9,10})
+        foreach (var from in new[]{0,5,6,7,8,9,10,11})
         {
             var profile = new Profile(Path.Combine(parent.Root,"schema-"+from));
             if (from>0)
@@ -87,9 +88,49 @@ static class SchemaChecks
             baseline ??= schema;
             check(baseline.SequenceEqual(schema) && schema.Any(s=>s.StartsWith("trigger|Validate_Instances_INSERT|")) &&
                 Read(db,"PRAGMA integrity_check").Single()=="ok" && !Read(db,"PRAGMA foreign_key_check").Any() &&
-                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="11",$"identical SQLite schema and triggers from {from}");
+                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="12",$"identical SQLite schema and triggers from {from}");
         }
         UpgradeCalls(parent,check);
+        UpgradeCreation(parent,check);
+    }
+
+    static void UpgradeCreation(Profile parent,Action<bool,string> check)
+    {
+        var p=new Profile(Path.Combine(parent.Root,"creation-upgrade"));
+        foreach(var dir in new[]{"Temp","Resources","Database","Backups"}) Directory.CreateDirectory(Path.Combine(p.Root,dir));
+        using(var old=new Store(p.Database))
+            old.GetService<IMigrator>().Migrate("20261223000011_ModelCalls");
+        using var image=new SKBitmap(8,8);
+        image.Erase(SKColors.Teal);
+        using var data=image.Encode(SKEncodedImageFormat.Png,100);
+        var asset=new Images(p).Import(new MemoryStream(data.ToArray())).GetAwaiter().GetResult();
+        var people=new People(p);
+        var card=people.Apply(new(Guid.NewGuid(),Guid.Empty,"prototype",Name:"旧版角色",Outfit:new("旧衣","",asset.Id,null,[]),
+            Archive:new("major",[new(null,"basic","旧版本文","author")])));
+        using(var engine=new ModelCallExecutor(p,new MockCompletions()))
+        {
+            var job=engine.Submit(ExecutorChecks.Preview(engine,"旧任务"),true,_=>true);
+            job.Finished.GetAwaiter().GetResult();
+        }
+        ModelCall call;
+        Charge log;
+        using(var before=new Store(p.Database))
+        {
+            call=before.ModelCalls.Single();
+            log=before.Charges(false).Single();
+        }
+        foreach(string point in new[]{"migration","switch","ok"})
+        {
+            try {Store.Initialize(p,s=>{if(s==point) throw new OperationCanceledException();});}
+            catch(OperationCanceledException) when(point!="ok") { }
+            using var db=new Store(p.Database);
+            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?12:11) && db.ModelCalls.Single()==call &&
+                db.Charges(false).Single()==log && db.CardRevisions.Single().CardId==card &&
+                db.ProfileFragments.Single() is {Text:"旧版本文",Visibility:"author",LocalOnly:true} &&
+                db.Visuals.Single().Avatar==asset.Id &&
+                new Images(p).Read(asset.Id,false).GetAwaiter().GetResult().Bytes.SequenceEqual(data.ToArray()),
+                "eleventh to twelfth preserves calls, ledger, permissions and art "+point);
+        }
     }
 
     static void UpgradeCalls(Profile parent,Action<bool,string> check)

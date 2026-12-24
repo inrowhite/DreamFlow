@@ -18,10 +18,22 @@ sealed class Shell : Form
     static WebView2 CreateWeb() => new() { Dock = DockStyle.Fill, DefaultBackgroundColor = Color.FromArgb(17, 19, 26) };
     public bool Ready;
     bool exiting, changing, maximized;
+    bool closePending, quitting, restoring;
     readonly bool smoke;
 
     readonly Profile profile;
-    DraftJournal journal;
+    DraftJournal journal,creationJournal;
+    public void ReceiveCreation(string json)
+    {
+        if(json=="null" || json.StartsWith('{')) creationJournal.Queue(json);
+    }
+    bool FlushJournals(int milliseconds)
+    {
+        var clock=Stopwatch.StartNew();
+        bool notes=journal.Flush(TimeSpan.FromMilliseconds(milliseconds));
+        // 两个写入器独立运行，退出时共用原来的等待上限。
+        return creationJournal.Flush(TimeSpan.FromMilliseconds(Math.Max(0,milliseconds-clock.ElapsedMilliseconds))) && notes;
+    }
     public void Receive(string json)
     {
         if (json == "null" || json.StartsWith('{')) journal.Queue(json);
@@ -43,6 +55,7 @@ sealed class Shell : Form
         this.smoke = smoke;
         this.profile = profile;
         journal = new(profile);
+        creationJournal = new(profile,creation:true);
         Text = "DreamFlow";
         Icon = appIcon;
         Size = new(1280, 800);
@@ -81,13 +94,20 @@ sealed class Shell : Form
             if (exiting) return;
             if (e.CloseReason != CloseReason.UserClosing)
             {
+                exiting = true;
                 // 系统结束会话时不能同步等待 WebView UI 回调，只等待独立的本机写入。
-                if (!journal.Flush(TimeSpan.FromMilliseconds(1200)) && !smoke)
+                if (!FlushJournals(1200) && !smoke)
                     tray.ShowBalloonTip(1000, Text, "最新输入可能未保存。", ToolTipIcon.Warning);
                 return;
             }
             e.Cancel = true;
-            BeginInvoke(async () => await LeaveWindow(false));
+            if (closePending || changing) return;
+            closePending = true;
+            BeginInvoke(async () =>
+            {
+                closePending = false;
+                await LeaveWindow(false);
+            });
         };
         Resize += async (_, _) =>
         {
@@ -106,6 +126,7 @@ sealed class Shell : Form
     {
         if (changing) return;
         changing = true;
+        quitting = quit;
         try
         {
             if (Ready)
@@ -130,12 +151,12 @@ sealed class Shell : Form
                     rect.X, rect.Y, rect.Width, rect.Height, maximized)));
                 return true;
             });
-            journal.Flush(TimeSpan.FromSeconds(1));
+            FlushJournals(1000);
             if (quit) { Stop(); return; }
             Web.Visible = false;
             Hide();
             await Task.Yield();
-            if (!smoke) tray.ShowBalloonTip(2000, Text, "仍在托盘运行。右键托盘图标可完全退出。", ToolTipIcon.Info);
+            if (!smoke) tray.ShowBalloonTip(2000, Text, "仍在托盘运行。双击图标可打开，右键可完全退出。", ToolTipIcon.Info);
             if (Ready) await Web.CoreWebView2.TrySuspendAsync();
         }
         catch (Exception)
@@ -147,7 +168,7 @@ sealed class Shell : Form
             if (MessageBox.Show(this, "保存或挂起失败，输入可能尚未保存。仍要完全退出吗？", Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes) Stop();
         }
-        finally { changing = false; }
+        finally { changing = quitting = false; }
     }
 
     public async Task RecoverBrowser()
@@ -158,8 +179,9 @@ sealed class Shell : Form
         try
         {
             if (++replacements > 2) throw new InvalidOperationException();
-            journal.Flush(TimeSpan.FromSeconds(1));
+            FlushJournals(1000);
             journal = new(profile);
+            creationJournal = new(profile,creation:true);
             var old = Web;
             Web = CreateWeb();
             Controls.Remove(old);
@@ -181,20 +203,32 @@ sealed class Shell : Form
         finally { recovering = false; }
     }
 
-    async Task RestoreWindow()
+    public async Task<ActivationResult> RestoreWindow()
     {
-        if (changing || exiting || recovering) return;
+        if (quitting || exiting || IsDisposed) return ActivationResult.Exiting;
+        if (closePending || changing || recovering || restoring || !Ready || !Enabled)
+            return ActivationResult.Busy;
+        if (Visible && WindowState != FormWindowState.Minimized)
+        {
+            // 可见时保留尚未提交的表单、选区和输入法状态。
+            Activate();
+            return ActivationResult.Opened;
+        }
+        restoring = true;
         try
         {
-            if (Ready) Web.CoreWebView2.Resume();
+            Web.CoreWebView2.Resume();
             WindowState = maximized ? FormWindowState.Maximized : FormWindowState.Normal;
             Web.Visible = true;
             Show();
             Activate();
-            if (Ready && await Web.ExecuteScriptAsync("!!window.reloadWorkspace && (window.reloadWorkspace(),true)")
+            if (await Web.ExecuteScriptAsync("!!window.reloadWorkspace && (window.reloadWorkspace(),true)")
                 .WaitAsync(TimeSpan.FromSeconds(5)) != "true") throw new IOException();
         }
         catch { await RecoverBrowser(); }
+        finally { restoring = false; }
+        if (exiting || quitting || IsDisposed) return ActivationResult.Exiting;
+        return Ready && Visible && !changing && !closePending ? ActivationResult.Opened : ActivationResult.Busy;
     }
 
     async Task Expect(string expression, string name)
@@ -205,7 +239,29 @@ sealed class Shell : Form
             await Task.Delay(50);
         }
         Console.Error.WriteLine("FAIL " + name);
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string prefix)
+        {
+            using var output=File.Open(prefix+".failure.png",FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,output);
+        }
         throw new InvalidOperationException();
+    }
+
+    public async Task VerifyFirstRun()
+    {
+        await Expect("""
+            !!document.querySelector('[data-ready] .world-empty [data-begin-person]:enabled') &&
+            document.querySelectorAll('[data-new-world]:enabled').length===1 &&
+            !!document.querySelector('[data-ai-world]:enabled') &&
+            !document.querySelector('[data-resume],[data-old-notes],.world-card,[role=alert]')
+            ""","fresh library starts without provider or sample data");
+        if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string prefix)
+        {
+            await Task.Delay(180);
+            using var output = File.Open(prefix+".first.png",FileMode.CreateNew);
+            await Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,output);
+        }
+        await LeaveWindow(true);
     }
 
     public async Task VerifyRestart()
@@ -218,16 +274,30 @@ sealed class Shell : Form
             document.querySelectorAll('select')[1].value==='life' &&
             document.querySelectorAll('.tabs .selected')[0].innerText.includes('角色')
             """, "workspace restart");
-        await Expect("document.querySelector('[data-card]')?.innerText.includes('沈清霜')", "roster restart");
+        await Expect("[...document.querySelectorAll('[data-card]')].some(c=>c.innerText.includes('沈清霜'))", "roster restart");
         await Expect("document.querySelector('[data-card] img')?.naturalWidth>0","portrait restart");
         await Expect("document.querySelector('[data-recovery] textarea')?.value.endsWith('未确认') && !document.querySelector('aside textarea').value.endsWith('未确认')", "shutdown copy isolated");
+        await Expect("!!document.querySelector('[data-show-ideas]') && !document.querySelector('[data-resume]').outerHTML.includes('渡口已确认')","unnamed idea hidden until requested");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-show-ideas]').click()");
+        await Expect("""
+            document.querySelector('[data-creation-copy=person] textarea[readonly]')?.value==='渡口最后输入' &&
+            document.querySelectorAll('[data-creation-copy] textarea').length===1 &&
+            document.querySelector('[data-resume]')?.innerText.includes('渡口已确认')
+            ""","shutdown creation copy isolated from sidebar and persisted manuscript");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-creation-copy] summary').click()");
+        await Expect("document.querySelector('[data-creation-copy] textarea').clientHeight>0","creation copy visible for manual recovery");
+        await Web.ExecuteScriptAsync("document.querySelector('[data-creation-copy] button').click()");
+        await Expect("!document.querySelector('[data-creation-copy]') && !!document.querySelector('[data-recovery]') && !!document.querySelector('[data-resume]')","removing recovered text keeps sidebar and creation draft");
         await Expect("!!document.querySelector('.tabs button[title=听雨阁]') && !!document.querySelector('.tabs button[title=九州夜话]')",
             "object tabs after restart");
         await Web.ExecuteScriptAsync("document.querySelector('.tabs button[title=九州仙途]').click()");
         await Expect("document.querySelector('.browsing')?.innerText.includes('门下日常 · 副本')",
             "world branch after restart");
         if (Width != 930) throw new InvalidOperationException();
-        await LeaveWindow(true);
+        var closing = LeaveWindow(true);
+        if (await RestoreWindow() != ActivationResult.Exiting) throw new InvalidOperationException();
+        Console.WriteLine("PASS exiting window rejects a competing restore");
+        await closing;
     }
 
     async Task VerifyProviders()
@@ -300,6 +370,11 @@ sealed class Shell : Form
     {
         await Web.ExecuteScriptAsync("field('billing').click()");
         await Expect("!!field('preview') && document.body.innerText.includes('暂无对应流水')", "empty simulation ledger");
+        await Web.ExecuteScriptAsync("fill('estimate-output','8193')");
+        await Expect("field('preview').disabled && field('estimate-error')?.innerText.includes('8192')",
+            "invalid output blocks estimate and explains model limit");
+        await Web.ExecuteScriptAsync("fill('estimate-output','512')");
+        await Expect("!field('estimate-error') && !field('preview').disabled", "valid output restores estimate");
         await Web.ExecuteScriptAsync("fill('reminder','0.01')");
         await Web.ExecuteScriptAsync("field('budget-save').click()");
         await Expect("document.body.innerText.includes('已保存模拟预算')", "save simulation budget");
@@ -311,6 +386,7 @@ sealed class Shell : Form
         await Expect("!!field('submit')", "preview timeout");
         await Web.ExecuteScriptAsync("field('submit').click()");
         await Expect("field('entry')?.innerText.includes('超时 · 未结算')", "timeout pending");
+        await Expect("field('entry')?.innerText.includes('本地示例 · 不扣费')", "simulation entry clearly states no charge");
         await Web.ExecuteScriptAsync("field('review').click()");
         await Web.ExecuteScriptAsync("fill('actual','200');field('settle').click()");
         await Expect("field('entry')?.innerText.includes('超时 · 已结算') && field('entry').innerText.includes('0.02')", "manual settlement");
@@ -319,6 +395,8 @@ sealed class Shell : Form
         await Expect("document.body.innerText.includes('已保存模拟预算')", "new daily limit");
         await Web.ExecuteScriptAsync("field('preview').click()");
         await Expect("!!field('submit')", "preview over budget");
+        await Expect("field('submit').disabled && field('blocked')?.innerText.includes('每日硬预算不足')",
+            "insufficient daily budget blocks submission before confirmation");
         await Web.ExecuteScriptAsync("field('submit').click()");
         await Expect("document.body.innerText.includes('每日硬预算不足') && document.querySelectorAll('[data-entry]').length===1", "hard limit after confirmation");
         if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
@@ -441,6 +519,8 @@ sealed class Shell : Form
             liveField('online').click()
             """);
         await Expect("liveField('test-limit')?.value==='0' && liveField('daily').value==='0'","online budgets start at zero");
+        await Expect("document.querySelectorAll('.ledger .limit-closed').length===2 && !document.querySelector('.ledger progress')",
+            "zero daily and monthly budgets show closed state without progress bars");
         await Web.ExecuteScriptAsync("setLive('daily','1');setLive('monthly','2');setLive('test-limit','0.1')");
         await Web.ExecuteScriptAsync("liveField('budget-save').click()");
         await Expect("document.body.innerText.includes('已保存在线预算')","online budget saved");
@@ -561,6 +641,8 @@ sealed class Shell : Form
             window.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true}))
             """);
         await Expect("document.body.innerText.includes('保存失败') && area.value.startsWith('测试灵感')", "retain input on failure");
+        await ReopenSmoke.Visible(this, profile);
+        await Expect("document.querySelectorAll('footer button')[1].innerText.includes('失败') && area.value.startsWith('测试灵感')", "retry still available after second launch");
         await Web.ExecuteScriptAsync("window.fetch=realFetch;document.querySelectorAll('footer button')[1].click()");
         await Expect("document.body.innerText.includes('草稿已保存')", "retry");
         await Web.ExecuteScriptAsync("""
@@ -590,11 +672,17 @@ sealed class Shell : Form
         await Expect("document.querySelector('textarea')?.value.startsWith('测试灵感')", "reopen tab");
         await WorldSmoke.Run(this, Web, Expect, profile);
         await PeopleSmoke.Run(this, Web, Expect);
-        foreach (var size in new[] { new Size(1366, 768), new Size(1920, 1080), new Size(930, 650) })
+        await CreationSmoke.Run(this, Web, Expect);
+        foreach (var size in new Size[]{new(1366,768),new(1920,1080),new(1100,650),new(1058,709),new(930,500),new(720,480),new(930,650)})
         {
             Size = size;
             await Task.Delay(150);
             await Expect("document.body.scrollWidth<=innerWidth && document.querySelector('textarea').clientHeight>70", "layout " + Width);
+            await Expect("""
+                ['header','main','.shell','footer'].every(s=>el(s).scrollWidth<=el(s).clientWidth+1) &&
+                [...document.querySelectorAll('header select')].every(s=>s.clientWidth>38) &&
+                el('.tabs').clientWidth>94
+                """, "workspace controls and horizontal bounds " + Width);
         }
         await Task.Delay(300);
         await Web.ExecuteScriptAsync("document.querySelector('textarea').scrollTop=200");
@@ -622,13 +710,31 @@ sealed class Shell : Form
             }
             Console.WriteLine($"cycle={i + 1} workingMiB={bytes >> 20} cpuMs={cpu}");
         }
+        await ReopenSmoke.Hidden(this, profile);
+        await Expect("!!el('[data-ai-person]:enabled')","roster ready after tray restore");
+        await Web.ExecuteScriptAsync("tap('[data-ai-person]')");
+        await Expect("!!el('.studio[open] [data-idea]')","creation open before shutdown");
+        await Web.ExecuteScriptAsync("typeWorld('[data-idea]','渡口已确认')");
+        await Expect("el('.studio .note')?.innerText.includes('本机草稿已暂存') && el('[data-idea]').value==='渡口已确认'","creation acknowledged before shutdown");
         await Web.ExecuteScriptAsync("""
             window.fetch=()=>Promise.reject(new Error());
+            typeWorld('[data-idea]','渡口保存失败');
             const last=document.querySelector('aside textarea');
             last.value+='未确认';last.dispatchEvent(new Event('input'))
             """);
         await Expect("document.body.innerText.includes('保存失败')", "pending shutdown input");
+        await Expect("el('.studio [role=alert]')?.innerText.includes('连接中断') && el('[data-idea]').value==='渡口保存失败'","creation HTTP failure keeps local input");
+        // 再输入一次，拦住 320ms 自动暂存，验证恢复链不依赖 HTTP 或页面计时器。
+        await Web.ExecuteScriptAsync("""
+            const schedule=window.setTimeout;
+            window.setTimeout=(fn,ms,...args)=>ms===320?0:schedule(fn,ms,...args);
+            typeWorld('[data-idea]','渡口最后输入');
+            window.setTimeout=schedule;
+            """);
+        await Expect("el('[data-idea]')?.value==='渡口最后输入'","last keystroke before debounce");
         OnFormClosing(new FormClosingEventArgs(CloseReason.WindowsShutDown, false));
+        if (DraftJournal.ReadCreation(profile).Single().Texts.Single().Value!="渡口最后输入")
+            throw new InvalidOperationException();
         if (!DraftJournal.Read(profile).Any(c => c.Texts.Values.Any(t => t.EndsWith("未确认"))))
             throw new InvalidOperationException();
         Stop();

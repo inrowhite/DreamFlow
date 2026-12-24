@@ -28,3 +28,7 @@ resources/
 *.WebView2/
 appsettings.*.json
 !appsettings.example.json
+
+# 办公端本机设计工具与未公开的综合评审原文
+/.codex/skills/ui-ux-pro-max/
+/DreamFlow-Code-Review-v0.1.0-alpha.3-Kimi.md

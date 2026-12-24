@@ -160,7 +160,7 @@ public sealed class Worlds(Profile profile)
         });
     }
 
-    static WorldResult Execute(Store db, WorldCommand c)
+    internal static WorldResult Execute(Store db, WorldCommand c)
     {
         World Current()
         {

@@ -38,6 +38,12 @@ static class WorldSmoke
             tap('aside .heading button');listWorlds()
             """);
         await expect("!!el('[data-old-notes]') && !!el('.world-empty')","empty library with legacy notes");
+        await Js("tap('[data-begin-person]')");
+        await expect("!!el('.studio[open] [data-idea]') && !el('[data-idea]').value","start a character without creating a world");
+        await Js("tap('[data-leave]')");
+        await expect("!el('.studio') && !el('[data-resume]') && !el('[data-card]')","untouched character leaves no draft");
+        await Js("listWorlds()");
+        await expect("!!el('[data-old-notes]') && !!el('[data-new-world]')","empty library after returning");
         await Js("tap('[data-new-world]')");
         await expect("!!el('dialog.world-dialog:modal')","new world modal");
         await Js("""

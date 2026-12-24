@@ -38,7 +38,8 @@ public static class CompletionReader
         {
             var json=JsonSerializer.Deserialize<JsonElement>(await reader.ReadToEndAsync(token));
             var choice=json.GetProperty("choices")[0];
-            var text=choice.GetProperty("message").GetProperty("content").GetString() ?? "";
+            var message=choice.GetProperty("message");
+            var text=message.TryGetProperty("content",out var content)?content.GetString()??"":"";
             yield return new(text,null,false);
             var finish=choice.GetProperty("finish_reason").GetString();
             yield return new("",Usage(json),true,finish!="stop",finish=="length");

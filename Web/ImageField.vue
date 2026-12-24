@@ -32,13 +32,14 @@ async function upload(files?:FileList|null) {
 <template>
   <div class="image-field" tabindex="0" :class="{over}" @dragover.prevent="over=true" @dragleave="over=false"
     @drop.stop.prevent="upload($event.dataTransfer?.files)" @paste.stop.prevent="upload($event.clipboardData?.files)">
-    <ZoomImage v-if="model" :id="model" :title="label"/>
+    <ZoomImage v-if="model" :id="model" :title="label" :class="{round:label.includes('头像'),cover:label.includes('封面')}"/>
     <div>
       <input hidden type="file" ref="picker" accept="image/png,image/jpeg,image/webp" :multiple="multiple"
         @change="upload(picker?.files)" :aria-label="label"/>
       <button type="button" :disabled="busy" @click="picker?.click()"><ImagePlus :size="17"/>{{ busy?'复制中…':(model?'更换':'添加')+label }}</button>
       <button type="button" v-if="model" :disabled="busy" @click="model=null">移除</button>
-      <small>选择、拖放或点此处按 Ctrl+V 粘贴</small>
+      <small v-if="model">{{label.includes('头像')?'圆形头像取景':label.includes('封面')?'封面取景示意':'缩略图取景'}} · 点击查看原图</small>
+      <small>选择、拖放或在此按 Ctrl+V 粘贴</small>
       <small>静态 PNG / JPEG / WebP · 30 MB · 单边 8192 · 4000 万像素</small>
       <small>复制到本机，不随文字请求发送</small>
       <strong role="alert" v-if="error">{{ error }}</strong>
@@ -46,10 +47,12 @@ async function upload(files?:FileList|null) {
   </div>
 </template>
 <style scoped>
-.image-field {display:flex;align-items:center;gap:12px;border:1px dashed #514a68;border-radius:12px;padding:10px;background:#151724;min-width:0}
-.image-field.over,.image-field:focus-within {border-color:#c2a6ff;background:#26223a}
-.image-field div {flex:1;min-width:0}
-.image-field button {display:inline-flex;color:#d6c2ff;padding:5px}
-.image-field small {display:block;font-size:12px;line-height:1.7;color:#a8aac2}
-.image-field strong {color:#ffbd91}
+.image-field {display:flex;flex-wrap:wrap;align-items:center;gap:12px;border:1px dashed var(--control);border-radius:12px;padding:10px;background:var(--input);min-width:0}
+.image-field.over,.image-field:focus-within {border-color:var(--accent);background:var(--selected)}
+.image-field div {flex:1 1 190px;min-width:0}
+.image-field div button {display:inline-flex;color:var(--accent);padding:5px}
+.image-field small {display:block;font-size:13px;line-height:1.6;color:var(--secondary)}
+.image-field strong {color:var(--warn);font-size:14px}
+.image-field :deep(.art.round) {width:76px;height:76px;border-radius:50%}
+.image-field :deep(.art.cover) {width:min(145px,100%);height:82px}
 </style>

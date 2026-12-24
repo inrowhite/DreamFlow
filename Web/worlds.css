@@ -6,9 +6,9 @@
 .worlds button { color:#ccc9de }
 .worlds button:hover { color:#fff }
 .filters button { border-radius:0; padding:10px 12px; border-bottom:2px solid transparent }
-.worlds button[aria-pressed=true] { color:#c6a8ff; background:#29233f }
-.filters button[aria-pressed=true] { border-color:#b393ff; background:transparent }
-.world-search { flex-wrap:nowrap; background:#191c27; padding-left:12px; border:1px solid #373c51; border-radius:8px; color:#9fa7bb }
+.worlds button[aria-pressed=true] { color:var(--accent); background:#29233f }
+.filters button[aria-pressed=true] { border-color:var(--accent); background:transparent }
+.world-search { flex-wrap:nowrap; background:var(--base); padding-left:12px; border:1px solid var(--control); border-radius:8px; color:#9fa7bb }
 .world-search input { padding:9px 8px 9px 0; background:none; border:0; width:180px }
 .world-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,310px),1fr)); gap:18px }
 .world-card,.world-hero { position:relative; isolation:isolate; overflow:hidden; border:1px solid #424258;
@@ -29,10 +29,24 @@
 .world-badge { position:absolute; top:14px; right:14px; padding:5px 10px; font-size:12px; background:#14122dc9; border-radius:8px }
 .world-badge svg { height:14px;width:14px }
 .world-empty { min-height:340px; padding:14px; gap:8px }
-.world-empty img { width:min(290px,70%) }
+.world-empty img { width:min(390px,70%);max-height:27vh }
+.world-empty h2 {font:600 32px/1.4 var(--song);letter-spacing:.04em}
+.world-empty p,.world-detail section p {font-size:16px;line-height:1.8;color:var(--body)}
+.world-empty .guide button {background:none;border:0;font-size:13px;color:var(--secondary)}
+.worlds .world-idea {color:var(--accent)}
+.worlds .start-world {justify-content:center;gap:12px}
+.worlds .start-world button {min-height:42px}
+.worlds .start-world [data-begin-person] {border:1px solid var(--control);color:var(--body)}
+.world-name {display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+@media(max-height:620px) {
+ .world-empty {min-height:0;gap:5px;padding:10px 0}
+ .world-empty h2 {font-size:24px;margin:4px}
+ .world-empty img {max-height:17vh}
+ .world-empty p {margin:2px 0 8px;font-size:14px}
+}
 .guide { margin-top:16px }
-.worlds .world-primary { color:#1b1431; background:#ba9cff; font-weight:600; padding:10px 18px }
-.worlds .world-primary:hover { background:#cebbff; color:#160c31 }
+.worlds .world-primary { color:var(--on-action); background:var(--action); font-weight:600; padding:10px 18px }
+.worlds .world-primary:hover { background:var(--action-hover); color:#160c31 }
 .world-detail { display:grid; grid-template-columns:minmax(0,1.45fr) minmax(270px,1fr); gap:36px; margin-top:12px }
 .world-detail p,.world-dialog p { white-space:pre-wrap; overflow-wrap:anywhere; font-size:15px; line-height:1.85; color:#c2c5d3 }
 .world-detail section:first-child h2 { margin-top:24px }

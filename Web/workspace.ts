@@ -49,12 +49,13 @@ export function workspace() {
   const edits: Record<string,string> = {}
   function recordInput(value:string) {
     edits[key.value] = value
+    saveState.value='随手记正在保存'
     bridge?.postMessage(edits)
   }
-  const copies = ref<{id:string;time:string;texts:Record<string,string>}[]>([])
-  async function discard(id:string) {
+  const copies = ref<{id:string;time:string;texts:Record<string,string>;kind:string|null;draftId:string|null;newer:boolean}[]>([])
+  async function discard(id:string,creation=false) {
     try {
-      await api('recovery/'+id+'/discard', {})
+      await api((creation?'creation/':'')+'recovery/'+id+'/discard', {})
       copies.value = copies.value.filter(c=>c.id!==id)
     } catch { problem.value='未能移除恢复副本，请重试。' }
   }
@@ -67,13 +68,14 @@ export function workspace() {
         dirty = false
         attempt = { preserveOriginal, revision, operationId:crypto.randomUUID(), state:JSON.parse(JSON.stringify(ui.$state)) }
       }
-      saveState.value = '保存中'
+      if(Object.keys(edits).length)saveState.value='随手记正在保存'
       try {
         const result = await api('workspace', attempt)
         if (result.revision !== attempt.revision + 1) throw new Error()
       } catch {
         const saved = await api('workspace').catch(() => null)
         if (!saved || saved.revision !== attempt.revision + 1 || saved.operationId !== attempt.operationId) {
+          clearTimeout(timer)
           saveState.value = saved && saved.revision !== attempt.revision
             ? '保存失败，版本冲突，请保留草稿' : '保存失败，重试'
           return false
@@ -85,8 +87,9 @@ export function workspace() {
       if (!dirty && Object.keys(edits).length) {
         for (const id of Object.keys(edits)) delete edits[id]
         bridge?.postMessage(null)
+        saveState.value = '随手记草稿已保存'
       }
-      saveState.value = '草稿已保存'
+      if(!dirty && !saveState.value.startsWith('随手记'))saveState.value='工作区已记住位置'
     }
     return true
   }
@@ -97,7 +100,8 @@ export function workspace() {
   watch(ui.$state, () => {
     if (!loaded.value) return
     dirty = true
-    saveState.value = '保存中'
+    if(saveState.value.includes('失败'))return
+    if(!Object.keys(edits).length)saveState.value='正在记录工作区'
     clearTimeout(timer)
     timer = window.setTimeout(flush, 350)
   }, { deep:true, flush:'sync' })
@@ -124,7 +128,7 @@ export function workspace() {
       loaded.value = false
       ui.$state = state
     }
-    saveState.value = saved.state ? '草稿已保存' : '暂无更改'
+    saveState.value = saved.state ? '工作区已恢复' : '暂无更改'
     loaded.value = true
     await nextTick()
     restorePosition()
@@ -174,7 +178,8 @@ export function workspace() {
   const host = window as Window & { saveResult?: string; saveWorkspace?: () => void; reloadWorkspace?: () => void }
   host.saveWorkspace = () => {
     host.saveResult = 'pending'
-    flush().then(ok => host.saveResult = ok ? 'ok' : 'error')
+    Promise.all([flush(),window.flushCreation?.()??true]).then(results=>host.saveResult=results.every(Boolean)?'ok':'error')
+      .catch(()=>host.saveResult='error')
   }
   host.reloadWorkspace = () => { void refresh(); if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
   changes.onreconnected(() => host.reloadWorkspace?.())

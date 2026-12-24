@@ -194,7 +194,8 @@ public sealed class Images(Profile profile)
             { throw new CatalogError("工作区草稿无法核对，请恢复后重试。"); }
         }
         return db.Assets.Where(a=>a.Id!=draft && !db.Visuals.Any(v=>v.Avatar==a.Id || v.Portrait==a.Id)
-            && !db.AlbumItems.Any(i=>i.AssetId==a.Id));
+            && !db.AlbumItems.Any(i=>i.AssetId==a.Id)
+            && !db.CreationDrafts.Any(d=>d.Avatar==a.Id || d.Portrait==a.Id));
     }
 
     public Guid[] Review()

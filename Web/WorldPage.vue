@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
-import { Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, X } from '@lucide/vue'
+import CreationStudio from './CreationStudio.vue'
+import { Sparkles, Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, X } from '@lucide/vue'
 import ImageField from './ImageField.vue'
 import { api } from './service'
 import { legacy, type World, type Branch } from './context'
@@ -8,7 +9,7 @@ import type { initial, WorldDraft } from './layout'
 
 const props=defineProps<{worlds:World[];current?:World;ui:ReturnType<typeof initial>;
   loading:boolean;error:string;refresh:()=>Promise<void>}>()
-const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number]}>()
+const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[]}>()
 const filters=['全部世界','最近使用','主世界','平行世界','跨界空间','已归档']
 const filter=ref(0)
 const search=ref('')
@@ -22,6 +23,13 @@ const visible=computed(()=>{
 const active=computed(()=>props.worlds.filter(w=>!w.archived))
 const sources=computed(()=>active.value.filter(w=>!w.isSpace))
 const currentBranch=computed(()=>props.current?.branches.find(b=>b.id===props.ui.objects[props.current!.id]?.branch))
+const studio=ref<InstanceType<typeof CreationStudio>>()
+async function created(id:string) {
+  await props.refresh()
+  emit('open',id)
+  await nextTick()
+  notice.value='世界已保存，可继续编辑设定或手动添加分支。'
+}
 const form=ref<WorldDraft>()
 const dialog=ref<HTMLDialogElement>()
 const saving=ref(false), uploading=ref(false)
@@ -79,7 +87,7 @@ function start(action:string,w?:World,b?:Branch) {
   focusDialog()
 }
 function create() { start('create') }
-defineExpose({create})
+defineExpose({create,resume:(link:import('./creation').DraftLink)=>studio.value?.resume(link.id,link.taskId)})
 function dismiss(discard=false) {
   if (saving.value || uploading.value) return
   if (discard && editing.value) props.ui.worldDraft=null
@@ -151,12 +159,14 @@ function kind(w:World) {
       未完成的{{ labels[ui.worldDraft.action] }} · {{ ui.worldDraft.name || '尚未命名' }}
       <button @click="form=ui.worldDraft;focusDialog()">继续编辑</button>
     </div>
+    <CreationStudio ref="studio" kind="world" :search="search" :hide-drafts="!!current" :worlds="worlds" @saved="created"/>
     <p v-if="notice" role="status" class="world-success">{{ notice }}</p>
     <template v-if="current">
       <div class="world-tools">
         <button @click="emit('open',0)"><ArrowLeft/>全部世界</button>
         <div v-if="!current.archived" class="world-row">
           <button data-edit-world @click="start('edit',current)"><Pencil/>编辑</button>
+          <button title="创建独立的角色原型，保存后可将人物放入这个世界" @click="emit('beginPerson')"><Plus/>创作角色</button>
           <button data-copy-world @click="start('copy',current)"><Copy/>复制</button>
           <button data-archive-world @click="start('archive',current)"><Archive/>归档</button>
         </div>
@@ -177,6 +187,7 @@ function kind(w:World) {
           <div class="world-tools"><h2>分支</h2>
             <button v-if="!current.archived" data-new-branch @click="start('branch',current)"><Plus/>添加分支</button>
           </div>
+          <small v-if="current.branches.length">切换浏览不会启动生活模拟。复制分支会保留独立进度。</small>
           <p v-if="!current.branches.length">尚无分支。可以先完善设定，之后按需添加{{ current.isSpace?'生活分支':'创作或生活分支' }}。</p>
           <div v-for="b in current.branches" :key="b.id" class="branch-item" :class="{browsing:currentBranch?.id===b.id}">
             <button class="branch-title" data-branch @click="emit('open',current.id,b.id)">
@@ -196,10 +207,11 @@ function kind(w:World) {
       原世界暂不可用，已保留随手记。<button @click="emit('open',0)">返回列表</button>
     </div>
     <template v-else-if="ui.active===0 && !error && !loading">
-      <div class="world-tools">
+      <div v-if="worlds.length" class="world-tools">
         <div class="world-row filters">
           <button v-for="(label,i) in filters" :key="label" :aria-pressed="filter===i" @click="filter=i">{{ label }}</button>
         </div>
+        <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感创建</button>
         <label class="world-search"><Search/><input type="search" placeholder="搜索世界名称" aria-label="搜索世界名称" v-model="search"/></label>
       </div>
       <div v-if="visible.length" class="world-grid">
@@ -214,10 +226,14 @@ function kind(w:World) {
       <div v-else-if="!worlds.length && !search && !filter" class="empty world-empty">
         <img src="./horizon.svg" alt="">
         <h2>从一个世界开始</h2>
-        <p>写下背景和规则，随时可以添加分支。</p>
-        <button class="world-primary" @click="create"><Plus/>创建第一个世界</button>
+        <p>先给世界取个名字，也可以先写一个人物。<br>手写和本地示例都无需配置模型。</p>
+        <div class="world-row start-world">
+          <button data-new-world class="world-primary" @click="create"><Plus/>创建第一个世界</button>
+          <button data-begin-person @click="emit('beginPerson')"><Pencil/>先写一个角色</button>
+        </div>
+        <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感构思世界</button>
         <div class="guide" v-if="ui.welcome">
-          <button @click="emit('launch',1)">角色图鉴</button><button @click="emit('launch',5)">配置 AI 模型</button>
+          <button @click="emit('launch',1)">浏览角色图鉴</button><button @click="emit('launch',5)">了解模型与费用</button>
           <button @click="ui.welcome=false">隐藏引导</button>
         </div>
       </div>
