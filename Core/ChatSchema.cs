@@ -32,7 +32,7 @@ public sealed class ChatSchema : Migration
             .HasPrincipalKey(s=>new{s.BranchId,s.Id}).OnDelete(DeleteBehavior.NoAction);
         rooms.HasIndex(r=>new{r.BranchId,r.UserId,r.ActorId}).IsUnique().HasFilter("Kind='private'");
         var messages=model.Entity<ChatMessage>();
-        messages.ToTable("ChatMessages",t=>t.HasCheckConstraint("CK_Message",MessageRule));
+        messages.ToTable("ChatMessages",t=>t.HasCheckConstraint("CK_Message",OnlineChatSchema.MessageRule));
         messages.HasOne<ChatThread>().WithMany().HasForeignKey(m=>m.ConversationId).OnDelete(DeleteBehavior.NoAction);
         messages.HasIndex(m=>new{m.ConversationId,m.Sequence}).IsUnique();
         messages.HasIndex(m=>m.ResultId).IsUnique();
@@ -43,7 +43,7 @@ public sealed class ChatSchema : Migration
         versions.HasOne<Visual>().WithMany().HasForeignKey(v=>v.VisualId).OnDelete(DeleteBehavior.NoAction);
         versions.HasOne<Asset>().WithMany().HasForeignKey(v=>v.Avatar).OnDelete(DeleteBehavior.NoAction);
         var turns=model.Entity<ChatTurn>();
-        turns.ToTable("ChatTurns",t=>t.HasCheckConstraint("CK_Turn",TurnRule));
+        turns.ToTable("ChatTurns",t=>t.HasCheckConstraint("CK_Turn",OnlineChatSchema.TurnRule));
         turns.HasOne<ChatThread>().WithMany().HasForeignKey(t=>t.ConversationId).OnDelete(DeleteBehavior.NoAction);
         turns.HasOne<ChatMessage>().WithMany().HasForeignKey(t=>t.MessageId).OnDelete(DeleteBehavior.NoAction);
         turns.HasOne<ModelCall>().WithMany().HasForeignKey(t=>t.TaskId).OnDelete(DeleteBehavior.NoAction);

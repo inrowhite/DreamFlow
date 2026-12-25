@@ -1,7 +1,5 @@
 using DreamFlow.Core;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using System.Text.Json;
 
 static class CatalogChecks
@@ -20,8 +18,7 @@ static class CatalogChecks
             try { action(); throw new InvalidOperationException(name); }
             catch (CatalogError) { check(true, name); }
         }
-        using (var old = new Store(profile.Database))
-            old.GetService<IMigrator>().Migrate("20261222000002_WorkspaceRevision");
+        profile = Recovery.LegacyCopy(profile, "20261222000002_WorkspaceRevision");
         try { Store.Initialize(profile, stage => { if (stage == "switch") throw new OperationCanceledException(); }); }
         catch (OperationCanceledException) { }
         using (var old = new Store(profile.Database))

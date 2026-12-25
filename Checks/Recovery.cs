@@ -6,6 +6,21 @@ using Microsoft.Data.Sqlite;
 
 static class Recovery
 {
+    // 已交付的库只允许前进。用同一批样例从指定的历史结构开始，保留当前库继续做集成检查。
+    public static Profile LegacyCopy(Profile source, string migration)
+    {
+        var legacy = new Profile(Path.Combine(source.Root, migration));
+        foreach (var name in new[] { "Database", "Resources", "Temp", "Backups", "Logs" })
+            Directory.CreateDirectory(Path.Combine(legacy.Root, name));
+        using var db = new Store(source.Database);
+        using var initial = new Store(legacy.Database);
+        initial.GetService<IMigrator>().Migrate(migration);
+        initial.Messages.AddRange(db.Messages.AsNoTracking());
+        initial.Sources.AddRange(db.Sources.AsNoTracking());
+        initial.SaveChanges();
+        return legacy;
+    }
+
     public static void Run(Profile profile, Action<bool, string> check)
     {
         Parallel.For(0, 6, i =>
@@ -26,9 +41,9 @@ static class Recovery
             }
             catch (SqliteException error) when (error.SqliteErrorCode == 5) { check(true, "busy timeout"); }
             tx.Rollback();
-            db.GetService<IMigrator>().Migrate("20261222000001_Initial");
         }
 
+        profile = LegacyCopy(profile, "20261222000001_Initial");
         File.WriteAllText(Path.Combine(profile.Root, "Resources", "cover.txt"), "示例资源");
         var backups = Path.Combine(profile.Root, "Backups");
         var dbDir = Path.Combine(profile.Root, "Database");

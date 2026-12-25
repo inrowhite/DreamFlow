@@ -33,11 +33,17 @@ static class CrashChecks
         var p=new Profile(root);
         Store.Initialize(p);
         new Billing(p).Recover();
+        if(stage=="preview3-archive")await Preview3Checks.Archive(p);
+        if(stage==ChatHttpCrash.Stage)await ChatHttpCrash.Child(p);
+        if(stage.StartsWith("online-chat-")) await ChatCrash.Child(p,stage[12..],true);
         if(stage.StartsWith("chat-")) await ChatCrash.Child(p,stage[5..]);
         if(stage=="recover")
         {
             using var local=new ModelCallExecutor(p,new MockCompletions());
-            new PrivateChat(local).Recover();
+            new Billing(p,online:true).Recover();
+            using var sink=new Wire(root);
+            using var live=new ModelCallExecutor(p,new OnlineCompletions(p,(_,_)=>"fixture",sink));
+            new PrivateChat(local,online:live).Recover();
         }
         if(stage.StartsWith("studio-")) await CreationCrash.Child(p,stage[7..]);
         if (stage=="multiple")
@@ -101,31 +107,49 @@ static class CrashChecks
         Thread.Sleep(Timeout.Infinite);
     }
 
+    internal static async Task LaunchChild(string root,string mode,string? assembly=null)
+    {
+        var info=new ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true};
+        foreach(var arg in new[]{assembly??typeof(CrashChecks).Assembly.Location,"--crash",root,mode})info.ArgumentList.Add(arg);
+        using var child=Process.Start(info)!;
+        try
+        {
+            if(mode!="recover")
+            {
+                if(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30))!="checkpoint")
+                    throw new Exception("checkpoint "+mode);
+                child.Kill();
+            }
+            await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            if(mode=="recover" && child.ExitCode!=0)throw new Exception("recovery "+root);
+        }
+        finally { if(!child.HasExited)child.Kill(); }
+    }
+
+    internal static async Task BeforeResponse(Profile parent,Action<bool,string> check)
+    {
+        var p=new Profile(Path.Combine(parent.Root,"crash-"+ChatHttpCrash.Stage));
+        await LaunchChild(p.Root,ChatHttpCrash.Stage);
+        await ChatHttpCrash.Verify(p,()=>LaunchChild(p.Root,"recover"),check);
+    }
+
     public static async Task Run(Profile parent,Action<bool,string> check)
     {
-        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"}.Concat(CreationCrash.Stages).Concat(ChatCrash.Stages))
+        await BeforeResponse(parent,check);
+        foreach(var stage in new[]{"reserved","running","partial","received","completed","multiple"}.Concat(CreationCrash.Stages).Concat(ChatCrash.Stages)
+            .Concat(ChatCrash.Stages.Select(s=>"online-"+s)).Append("online-chat-append-failed"))
         {
             var root=Path.Combine(parent.Root,"crash-"+stage);
             var p=new Profile(root);
-            async Task Launch(string mode)
-            {
-                var info=new ProcessStartInfo("dotnet"){UseShellExecute=false,RedirectStandardOutput=true,CreateNoWindow=true};
-                foreach(var arg in new[]{typeof(CrashChecks).Assembly.Location,"--crash",root,mode})info.ArgumentList.Add(arg);
-                using var child=Process.Start(info)!;
-                try
-                {
-                    if(mode!="recover")
-                    {
-                        if(await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(30))!="checkpoint")
-                            throw new Exception("checkpoint "+mode);
-                        child.Kill();
-                    }
-                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
-                    if(mode=="recover" && child.ExitCode!=0)throw new Exception("recovery "+stage);
-                }
-                finally { if(!child.HasExited)child.Kill(); }
-            }
+            Task Launch(string mode)=>LaunchChild(root,mode);
             await Launch(stage);
+            if(stage=="preview3-archive")await Preview3Checks.Archive(p);
+        if(stage==ChatHttpCrash.Stage)await ChatHttpCrash.Child(p);
+        if(stage.StartsWith("online-chat-"))
+            {
+                await ChatCrash.Verify(p,stage[12..],()=>Launch("recover"),check,true);
+                continue;
+            }
             if(stage.StartsWith("chat-"))
             {
                 await ChatCrash.Verify(p,stage[5..],()=>Launch("recover"),check);

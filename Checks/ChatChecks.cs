@@ -61,7 +61,7 @@ static class ChatChecks
             try {Store.Initialize(p,s=>{if(s==point) throw new OperationCanceledException();});}
             catch(OperationCanceledException) when(point!="ok") {}
             using var db=new Store(p.Database);
-            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?14:12) &&
+            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?15:12) &&
                 db.CharacterCards.Single().Id==proto && db.Worlds.Single().Id==world.WorldId &&
                 db.Providers.Single().Id==provider.Provider && db.CreationDrafts.Single()==draft &&
                 db.Charges(true).Single()==ledger && db.Messages.Single().Text=="旧记录" &&

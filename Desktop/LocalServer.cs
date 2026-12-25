@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System.Net;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
 
 namespace DreamFlow;
@@ -21,12 +22,28 @@ sealed class LocalServer : IDisposable
     readonly ModelCallExecutor onlineCalls;
     readonly ModelGateway gateway;
     readonly ModelGateway online;
-    sealed class SmokeResponse : HttpMessageHandler
+    sealed class SmokeResponse(Profile fixture) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
+            if(request.RequestUri?.Host=="chat.invalid")return PrivateReply(request,token);
             if (request.RequestUri?.Host!="api.deepseek.com") throw new InvalidOperationException();
             return Delayed(token);
+        }
+        async Task<HttpResponseMessage> PrivateReply(HttpRequestMessage request,CancellationToken token)
+        {
+            var body=await request.Content!.ReadFromJsonAsync<System.Text.Json.JsonElement>(token);
+            var lines=body.GetProperty("messages");
+            if(lines.GetArrayLength()!=2 || lines[1].GetProperty("content").GetString()!="这药怎么卖？" ||
+                !body.GetProperty("stream").GetBoolean() || request.Method!=HttpMethod.Post)throw new InvalidDataException();
+            // 仅验收模式。保留测试地址和负载，不记录请求头。重复传输不得覆盖首笔证据。
+            await using(var file=new FileStream(Path.Combine(fixture.Root,"Temp","chat-post.json"),FileMode.CreateNew))
+                await System.Text.Json.JsonSerializer.SerializeAsync(file,new {address=request.RequestUri!.AbsoluteUri,body},cancellationToken:token);
+            return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("""
+                data: {"choices":[{"delta":{"content":"三钱一包。"},"finish_reason":"stop"}]}
+                data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":5}}
+                data: [DONE]
+                """)};
         }
         static async Task<HttpResponseMessage> Delayed(CancellationToken token)
         {
@@ -117,9 +134,17 @@ sealed class LocalServer : IDisposable
         var agents = new Agents(profile);
         var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
         simulationCalls=new(profile,new MockCompletions());
-        var chat=new PrivateChat(simulationCalls,NotifyChat);
+        var vault=new WindowsCredentials(profile);
+        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse(profile) : null));
+        var chat=new PrivateChat(simulationCalls,NotifyChat,onlineCalls);
         chat.Recover();
         var chats=app.MapGroup("/api/chat");
+        chats.MapPost("/options",(ChatChoice input)=>chat.Options(input));
+        chats.MapPost("/model",(ChatPreference input)=>chat.SetModel(input));
+        chats.MapPost("/authorize",(ChatGrant grant)=>chat.Authorize(grant));
+        chats.MapPost("/revoke",(ChatChoice input)=>chat.Revoke(input.ConversationId));
+        chats.MapPost("/cost",(ChatCost cost)=>new {cost=chat.ApproveCost(cost)});
+        chats.MapPost("/preview",(ChatQuery query)=>chat.Preview(query));
         chats.MapGet("/list",()=>new {items=chat.List(),last=chat.Last(),enter=chat.EnterSends()});
         chats.MapPost("/shortcut",([Microsoft.AspNetCore.Mvc.FromBody] bool enter)=>chat.SetEnter(enter));
         chats.MapGet("/{id:guid}",(Guid id,long? before,long? after)=>chat.Page(id,before,after??0));
@@ -131,6 +156,7 @@ sealed class LocalServer : IDisposable
         });
         chats.MapPost("/input",(ChatEdit edit)=>chat.Edit(edit));
         chats.MapPost("/position",(ChatPosition position)=>chat.Position(position));
+        chats.MapPost("/withdraw",(ChatSend command)=>chat.Withdraw(command));
         chats.MapPost("/status",(ChatSend command)=>chat.Status(command));
         chats.MapPost("/send",IResult (ChatSend send)=>{
             try { return Results.Ok(chat.Send(send)); }
@@ -149,8 +175,6 @@ sealed class LocalServer : IDisposable
             catch(CatalogError) {return Results.BadRequest(new {stopped=false,state="forbidden",error="无法停止这个会话的回复。"});}
         });
         gateway = new ModelGateway(simulationCalls, () => hub.Clients.All.SendAsync("trial"));
-        var vault=new WindowsCredentials(profile);
-        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse() : null));
         online=new ModelGateway(onlineCalls,
             ()=>verify ? Task.CompletedTask : hub.Clients.All.SendAsync("onlineTrial"));
         var studio=new CreationStudio(simulationCalls,onlineCalls,()=>hub.Clients.All.SendAsync("creation"));

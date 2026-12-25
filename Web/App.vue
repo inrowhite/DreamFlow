@@ -33,13 +33,13 @@ const { copies, discard, recordInput, ui, module, view, current, worlds, catalog
 const worldPage = ref<InstanceType<typeof WorldPage>>()
 const peoplePage = ref<InstanceType<typeof PeoplePage>>()
 const ChatPage=defineAsyncComponent(()=>import('./ChatPage.vue'))
-const chatTarget=ref('')
+const chatTarget=ref(''),chatOnline=ref(false)
 function enterChat(id:string){
   chatTarget.value=id
   open(3)
   void refresh()
 }
-watch(module,value=>{if(value!==3) chatTarget.value=''})
+watch(module,value=>{if(value!==3){chatTarget.value='';chatOnline.value=false}})
 async function resumeRecord(link:import('./creation').DraftLink){
   open(link.kind==='world'?0:1)
   await nextTick()
@@ -208,7 +208,7 @@ async function backup() {
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
           :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" @open="open" @launch="launch" @begin-person="beginPerson"/>
         <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
-        <ChatPage v-else-if="module===3" :target="chatTarget" @people="open(1)" @notes="ui.panel=!ui.panel"/>
+        <ChatPage @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" @people="open(1)" @notes="ui.panel=!ui.panel"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
@@ -230,7 +230,7 @@ async function backup() {
       </aside>
       </div>
       <footer>
-        <button @click="open(5);section='billing';ui.panel=false"><Coins/>模拟账本</button>
+        <button data-ledger @click="section=chatOnline?'online':'billing';open(5);ui.panel=false"><Coins/>{{chatOnline?'在线账本':'模拟账本'}}</button>
         <button @click="saveState.includes('失败') ? flush() : popup='保存详情'"><CircleCheck/>{{ saveState }}</button>
         <span>{{ connected ? '本机服务已连接' : connection==='disconnected' ? '连接已断开' : '正在重新连接…' }}</span>
         <button v-if="connection==='disconnected' && module!==3" data-reconnect @click="connect">重新连接</button>

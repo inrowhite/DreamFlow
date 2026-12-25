@@ -106,3 +106,7 @@
   .chat-list .list-title {min-height:46px}
   .speech {margin-bottom:12px}
 }
+
+.private-chat button.demo-tag {padding:5px 9px;color:var(--accent);border:1px solid var(--edge)}
+.private-chat button.demo-tag.live {color:var(--good);background:var(--input)}
+.chat-art .identity [data-live-usage] {display:block;color:var(--secondary);user-select:text}

@@ -43,7 +43,7 @@ function site(request){
     withAutomaticReconnect(){return this}
     build(){return hub}
   }
-  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./ZoomImage.vue':{},
+  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./ZoomImage.vue':{},'./ChatRequest.vue':{},
     '@microsoft/signalr':{HubConnectionBuilder,HttpTransportType:{},LogLevel:{},
       HubConnectionState:{Disconnected:'Disconnected',Connected:'Connected'}}}
   const service=modules['./service']=loadService(modules,host,async(url,init)=>{
@@ -296,3 +296,123 @@ test('草稿请求未确认时冻结原文，费用确认不改发下一条，�
   assert.equal(d.text,'后续输入')
   assert.equal(d.revision,3)
 })
+
+test('在线与模拟独立草稿，批准费用只绑定原在线快照，回执丢失只读核对',async()=>{
+  const budget=crypto.randomUUID(),cost=crypto.randomUUID(),preview=crypto.randomUUID()
+  const {storage,service,at,copies}=site((path,cmd)=>{
+    if(path==='chat/send')return cmd.cost?new Response('{}',{status:507}):{turnId:null,estimate:0.5,budget,currency:'CNY'}
+    if(path==='chat/cost')return {cost}
+    if(path==='chat/status')return {state:'committed',turnId}
+  })
+  const local=storage.restoreDraft({...page(A,[],'模拟原文').input,mode:'demo'})
+  const d=storage.restoreDraft({...page(A,[],'在线原文').input,mode:'online'})
+  const submit=intent=>send.submit(d,intent,service.api,storage,preview)
+  assert.notEqual(local,d)
+  await send.submit(d,'send',service.api,storage)
+  assert.equal(at('chat/send').length,0)
+  await submit('send')
+  assert.equal(d.cost,'0.5 CNY')
+  assert.equal(at('chat/cost').length,0)
+  send.cancelCost(d,storage)
+  await storage.flushDrafts()
+  assert.equal(d.text,'在线原文')
+  assert.equal(at('chat/send').length,1)
+  await submit('send')
+  Object.assign(d,{text:'后续输入',caret:2,dirty:true})
+  await submit('confirm')
+  assert.deepEqual(at('chat/cost')[0].cmd,{preview,estimate:0.5,budget})
+  const request=at('chat/send').at(-1).cmd
+  assert.equal(request.text,'在线原文')
+  assert.equal(request.cost,cost)
+  assert.equal(request.mode,'online')
+  assert.deepEqual(send.pendingCopy(A,copies.at(-1).pending),request)
+  await submit('resend')
+  assert.equal(at('chat/send').length,3)
+  await submit('check')
+  await storage.flushDrafts()
+  assert.deepEqual(at('chat/status')[0].cmd,request)
+  assert.equal(d.text,'后续输入')
+  assert.equal(d.caret,2)
+  assert.equal(local.text,'模拟原文')
+  assert.equal(at('chat/input').at(-1).cmd.mode,'online')
+})
+
+test('在线原操作未查到，二次明确作废，迟到提交仍先核对',async()=>{
+  for(const committed of [false,true]){
+    const {storage,service,at}=site(path=>{
+      if(path==='chat/send')return new Response('{}',{status:500})
+      if(path==='chat/status')return at(path).length===1?{state:'unknown'}:{state:'committed',turnId}
+      if(path==='chat/withdraw')return committed?{state:'committed',turnId}:{state:'withdrawn'}
+    })
+    const d=storage.restoreDraft({...page(A,[],'原文').input,mode:'online'})
+    const submit=intent=>send.submit(d,intent,service.api,storage,crypto.randomUUID())
+    await submit('send')
+    await submit('withdraw')
+    assert.equal(at('chat/withdraw').length,0)
+    await submit('check')
+    await submit('resend')
+    assert.equal(at('chat/send').length,1)
+    await submit('withdraw')
+    assert.equal(d.sending,undefined)
+    assert.equal(d.text,committed?'':'原文')
+    assert.deepEqual(at('chat/withdraw')[0].cmd,at('chat/send')[0].cmd)
+    assert.equal(at('chat/status').length,committed?2:1)
+  }
+})
+
+const loadRequest=compile('ChatRequest.vue')
+for(const late of ['旧成功','旧错误','旧超时']){
+  test('预览 B 已返回后，'+late+'不能改变发送快照、范围或费用',async()=>{
+    const pending=Promise.withResolvers(),timers=[],received=[]
+    const host={setTimeout(fn,ms){timers.push({fn,ms});return 0}}
+    const options=(name)=>({target:{provider:name,model:'模型'+name},service:'服务'+name,
+      grant:{fragments:[name],history:false,relation:'',environment:false},available:[{key:name,text:'资料'+name}]})
+    const view=(name)=>({id:name,expires:new Date(Date.now()+300000).toISOString(),
+      materials:['资料'+name],address:'https://'+name+'.invalid/v1',quote:{estimate:name==='A'?1:2},
+      payload:{model:'模型'+name,text:'输入'+name}})
+    let current='A',ready
+    const modules={vue:{...vue,onBeforeUnmount(){}},'@lucide/vue':{},'./service':{
+      connected:vue.ref(true),api:async(path,body)=>{
+        if(path==='chat/options')return options(current)
+        assert.equal(path,'chat/preview')
+        received.push(body.text)
+        return body.text==='输入A'?pending.promise:view('B')
+      }
+    }}
+    const props=vue.reactive({room:{id:A},text:'输入A',revision:0,locked:false})
+    const ui=loadRequest(modules,host).default.setup(props,{expose(){},emit(event,id){if(event==='ready')ready=id}})
+    await settle()
+    const slow=timers.at(-1).fn()
+    assert.deepEqual(received,['输入A'])
+    if(late==='旧超时'){
+      pending.resolve(view('A'))
+      await slow
+      assert.equal(ready,'A')
+    }
+    const expire=timers.at(-1)
+    current='B'
+    props.text='输入B'
+    await ui.load()
+    await vue.nextTick()
+    await timers.at(-1).fn()
+    assert.deepEqual(received,['输入A','输入B'])
+    assert.equal(ready,'B')
+    if(late==='旧成功')pending.resolve(view('A'))
+    if(late==='旧错误')pending.reject(new Error('已过期'))
+    if(late==='旧超时'){assert.ok(expire.ms>180);expire.fn()}
+    await slow
+    assert.equal(ui.error.value,'')
+    assert.equal(ui.loading.value,false)
+    assert.equal(ui.modelName.value,'模型B')
+    assert.equal(ui.options.value.service,'服务B')
+    assert.deepEqual(ui.fragments.value,['B'])
+    assert.equal(ui.preview.value.id,'B')
+    assert.deepEqual(ui.preview.value.materials,['资料B'])
+    assert.equal(ui.preview.value.quote.estimate,2)
+    const posts=[]
+    const d={mode:'online',text:props.text,conversationId:A,revision:0,dirty:false}
+    await send.submit(d,'send',async(path,body)=>{posts.push([path,body]);return {turnId}},
+      {save:async()=>true,journal(){}},ready)
+    assert.deepEqual(posts.map(([path,c])=>[path,c.preview,c.text]),[['chat/send','B','输入B']])
+  })
+}

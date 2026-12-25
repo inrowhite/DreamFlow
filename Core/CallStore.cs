@@ -40,10 +40,11 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var owner=attempt.Origin!.Owner;
         // 双向核对，防止流水误指向其他会话，或将私聊来源改成其他用途绕开检查。
         // 兼容升级前的 11、12 版来源。已迁移的库若缺表仍须报告数据库故障。
-        var turn=owner.Purpose==CallPurpose.LocalChat || db.Database.GetAppliedMigrations().Contains("20261224000013_PrivateChat")
+        var turn=owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat || db.Database.GetAppliedMigrations().Contains("20261224000013_PrivateChat")
             ? db.ChatTurns.SingleOrDefault(t=>t.TaskId==row.Id) : null;
-        if (turn==null ? owner.Purpose==CallPurpose.LocalChat :
-            online || row.OperationId!=turn.Id || owner!=new CallOwner(CallPurpose.LocalChat,"actor",Guid.Empty,
+        if (turn==null ? owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat :
+            online ? !PrivateChat.OnlineOrigin(db,row,turn,attempt) :
+            turn.Mode!="demo" || row.OperationId!=turn.Id || owner!=new CallOwner(CallPurpose.LocalChat,"actor",Guid.Empty,
                 turn.Dependencies,turn.ConversationId,ObjectRevision:turn.Id))
             throw new InvalidDataException("会话、轮次与任务来源不匹配。");
         return charge;
@@ -77,7 +78,7 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         var row=new ModelCall(origin.TaskId,origin.OperationId,origin.AttemptId,origin.ResultId,
             online?charge.Id:null,online?null:charge.Id,plan.Digest,charge.Details.Started);
         db.ModelCalls.Add(row);
-        if(plan.Owner.Purpose==CallPurpose.LocalChat)
+        if(plan.Owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat)
         {
             var turn=db.ChatTurns.Find(plan.OperationId)!;
             if(turn.TaskId.HasValue) throw new CatalogError("该轮回复已受理。");

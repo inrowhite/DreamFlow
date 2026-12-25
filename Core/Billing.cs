@@ -45,10 +45,13 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
     string Policy => online ? "online.budget" : "simulation.budget";
     string Review => online ? "online.review" : "simulation.review";
     DateTimeOffset Now => clock?.Invoke() ?? DateTimeOffset.Now;
+    internal DateTimeOffset Clock => Now;
     static DateOnly Day(DateTimeOffset time) => DateOnly.FromDateTime(time.DateTime);
     static DateOnly Start(DateOnly day) => new(day.Year, day.Month, 1);
-    internal Budget Settings(Store db) => db.Settings.Find(Policy) is { } row
-        ? JsonSerializer.Deserialize<Budget>(row.Value)! : online ? new(Guid.Empty,"CNY",null,0,0,0,0) : Budget.Demo;
+    internal Budget Settings(Store db) => ReadSettings(db,online);
+    internal static Budget ReadSettings(Store db,bool online) =>
+        db.Settings.Find(online?"online.budget":"simulation.budget") is { } row
+            ? JsonSerializer.Deserialize<Budget>(row.Value)! : online ? new(Guid.Empty,"CNY",null,0,0,0,0) : Budget.Demo;
     bool Incomplete(Store db) => db.Settings.Find(Review)?.Value == "true";
     internal void RequireReview(Store db) => Workspace.Write(db,Review,"true");
 
@@ -220,6 +223,16 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         if (quote.NeedsConfirmation && !confirmed) throw new CatalogError("费用超过提醒阈值，请先确认。");
         var now = Now;
         var day = Day(now);
+        EnsureCapacity(db,quote,budget,day);
+        return db.Charges(online).Add(new(request.Id,day,JsonSerializer.Serialize(new Attempt(quote,now,origin)),
+            "reserved","准备中")).Entity;
+    }
+
+    internal void CheckOnline(Store db,Quote quote)=>EnsureCapacity(db,quote,Settings(db),Day(Now));
+
+    void EnsureCapacity(Store db,Quote quote,Budget budget,DateOnly day)
+    {
+        var request=quote.Request;
         var (today, month) = Usage(db, day);
         if (online && (request.Provider==Guid.Empty || request.Background))
             throw new CatalogError("在线模式仅支持手动选择真实模型。");
@@ -236,8 +249,6 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             totals.Settled + totals.Held + quote.Estimate > limit;
         if (Exceeds(today, budget.Daily)) throw new CatalogError("每日硬预算不足，已阻止新增调用。");
         if (Exceeds(month, budget.Monthly)) throw new CatalogError("每月硬预算不足，已阻止新增调用。");
-        return db.Charges(online).Add(new(request.Id,day,JsonSerializer.Serialize(new Attempt(quote,now,origin)),
-            "reserved","准备中")).Entity;
     }
 
     // 排队期间可能跨日、预算被调整或另一任务实际用量超出估价。此处已包含本次预留。

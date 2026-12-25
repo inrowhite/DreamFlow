@@ -8,21 +8,31 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if(args is ["--preview3-compat",var originalCore])
+{
+    await Preview3Checks.Run(originalCore,Check);
+    return;
+}
+
 if(args is ["--crash",var root,var stage])
 {
     await CrashChecks.Child(root,stage);
     return;
 }
 
-if (args is ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
+if (args is ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
 {
     var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
     try
     {
         Store.Initialize(temporary);
         if (args[0]=="--schema") { SchemaChecks.Run(temporary,Check); await ChatIntegrityChecks.Upgrade(temporary,Check); }
+        if (args[0] is "--online-chat" or "--preview-order") await ChatPreviewRaces.Run(temporary,Check);
+        if (args[0]=="--online-chat") await OnlineChatChecks.Run(temporary,Check);
+        if (args[0]=="--context") await ChatContextChecks.Run(temporary,Check);
+        if (args[0] is "--context" or "--estimates") await OnlineEstimateChecks.Run(temporary,Check);
         if (args[0]=="--chat") { await ChatChecks.Run(temporary,Check); await ChatIntegrityChecks.Run(temporary,Check); await ReceiptChecks.Run(temporary,Check); }
-        if (args[0]=="--tp01") await ChatRaces.Run(temporary,Check);
+        if (args[0]=="--tp01") { await ChatRaces.Run(temporary,Check); await OnlineChatRaces.Run(temporary,Check); }
         if (args[0]=="--executor") await ExecutorChecks.Run(temporary,Check);
         if (args[0]=="--models")
         {
@@ -31,6 +41,7 @@ if (args is ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--c
             await OnlineChecks.Run(temporary,Check);
         }
         if (args[0]=="--creation") await CreationChecks.Run(temporary,Check);
+        if (args[0]=="--http-crash") await CrashChecks.BeforeResponse(temporary,Check);
         if (args[0]=="--a31") await CrashChecks.Run(temporary,Check);
     }
     finally { Directory.Delete(temporary.Root,true); }
@@ -107,10 +118,15 @@ try
     await GatewayChecks.Run(profile, Check);
     await ExecutorChecks.Run(profile, Check);
     await CreationChecks.Run(profile, Check);
+    await ChatContextChecks.Run(profile,Check);
+    await OnlineEstimateChecks.Run(profile,Check);
+    await OnlineChatChecks.Run(profile,Check);
+    await ChatPreviewRaces.Run(profile,Check);
     await ChatChecks.Run(profile, Check);
     await ChatIntegrityChecks.Run(profile,Check);
     await ReceiptChecks.Run(profile,Check);
     await ChatRaces.Run(profile, Check);
+    await OnlineChatRaces.Run(profile,Check);
     await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };

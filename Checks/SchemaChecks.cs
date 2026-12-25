@@ -13,7 +13,7 @@ static class SchemaChecks
         ('Worlds','WorldRevisions','Branches','LifeEnvironments','WorldOperations',
          'CharacterCards','CardRevisions','ProfileFragments','Instances','InitialRelations',
          'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures','ModelCalls',
-         'CreationDrafts','CreationJobs','ChatThreads','ChatMessages','ChatVersions','ChatTurns','ChatInputs','ChatOperations','ChatStates')
+         'CreationDrafts','CreationJobs','ChatThreads','ChatMessages','ChatVersions','ChatTurns','ChatInputs','ChatOperations','ChatStates','ChatPermits')
         """;
 
     static IEnumerable<string> Read(SqliteConnection connection, string query)
@@ -67,7 +67,7 @@ static class SchemaChecks
         var contract = Contract(expected);
         check(contract.Count(x=>x.Contains("|CHECK("))==20,"twenty model checks including private chat");
         string[]? baseline = null;
-        foreach (var from in new[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13})
+        foreach (var from in new[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14})
         {
             var profile = new Profile(Path.Combine(parent.Root,"schema-"+from));
             if (from>0)
@@ -88,7 +88,7 @@ static class SchemaChecks
             baseline ??= schema;
             check(baseline.SequenceEqual(schema) && schema.Any(s=>s.StartsWith("trigger|Validate_Instances_INSERT|")) &&
                 Read(db,"PRAGMA integrity_check").Single()=="ok" && !Read(db,"PRAGMA foreign_key_check").Any() &&
-                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="14",$"identical SQLite schema and triggers from {from}");
+                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="15",$"identical SQLite schema and triggers from {from}");
         }
         UpgradeCalls(parent,check);
         UpgradeCreation(parent,check);
@@ -125,7 +125,7 @@ static class SchemaChecks
             try {Store.Initialize(p,s=>{if(s==point) throw new OperationCanceledException();});}
             catch(OperationCanceledException) when(point!="ok") { }
             using var db=new Store(p.Database);
-            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?14:11) && db.ModelCalls.Single()==call &&
+            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?15:11) && db.ModelCalls.Single()==call &&
                 db.Charges(false).Single()==log && db.CardRevisions.Single().CardId==card &&
                 db.ProfileFragments.Single() is {Text:"旧版本文",Visibility:"author",LocalOnly:true} &&
                 db.Visuals.Single().Avatar==asset.Id &&

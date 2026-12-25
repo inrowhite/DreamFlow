@@ -2,11 +2,15 @@
 
 DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
 
-**内部整改体验版 · v0.1.0-alpha.4-preview.1-fix.1**　从「角色 → 角色详情 → 私聊」开始，确认人物称呼和是否展示形象。按 Ctrl+Enter 发送，Enter 换行，输入框下可切换。支持插话、停止、重试、切换会话、按页回看和恢复草稿。人物回复来自本地固定示例，保留模拟标记，私聊入口不连接在线模型。见[整改与本机交付记录](./DreamFlow-Alpha4-Preview1-Remediation.md)和[首轮验收](./DreamFlow-Alpha4-Preview1-Verification.md)。
+**阶段性基线 · v0.1.0-alpha.4-preview.3-fix.1**　从「角色 → 角色详情 → 私聊」确认生活分支、身份、称呼及形象。默认本地模拟，Ctrl+Enter 发送，Enter 换行。页顶可切换在线私聊，输入区展开接收方、模型、档案授权、实际请求及估算费用。在线发送可能产生真实费用。见[三项整改及复验](./DreamFlow-Alpha4-Preview2-3-Remediation.md)、[原联合验收](./DreamFlow-Alpha4-Preview2-3-Verification.md)、[前一轮整改](./DreamFlow-Alpha4-Preview1-Remediation.md)和[首轮验收](./DreamFlow-Alpha4-Preview1-Verification.md)。
 
-**请先隔离试用**　解压至新目录，双击 `Start-Preview.cmd`。它将本次启动指向 `%LOCALAPPDATA%\DreamFlow.Alpha4Preview`。下一次仍从此入口打开。已有 preview.1 试用资料可继续使用，先备份并从托盘完全退出旧版。升级后为第 14 版，旧版不能再打开。直接运行 EXE 沿用原有资料选择规则。
+**真实私聊验收**　用合成人物和 DeepSeek `deepseek-flash` 完成 5 笔普通回复和 1 笔流式回复，验证短期历史、指定披露及撤销。第 7 笔流中停止后保留草稿，缺少用量，费用待核对。未继续重试或插话。详见[逐笔记录与计费边界](./DreamFlow-Alpha4-Preview3-RealAPI-Verification.md#真实验收结果)。本次只同步源码与文档，上一正式版仍为 alpha.3。
 
-**发送与恢复**　发出后可接着打字。发送结果未知时，点「核对发送」只查询原操作。仍未查到可稍后再查，或明确选择「按原操作重发」。重建后保留的副本仅供核对，不自动导入。自动重连结束仍未恢复时，点「重新连接」。
+**请先隔离试用**　完整解压到新目录，每次双击 `Start-Preview.cmd`，本次进程使用 `%LOCALAPPDATA%\DreamFlow.Alpha4Preview3`，与正式版、preview.1 分开。沿用 preview.3 试用目录和第 15 版数据库，更新前备份并从托盘完全退出。直接运行 EXE 仍沿用默认资料目录，可能触发旧库升级。首次体验请用虚构人物，无需密钥。详见[启动、核对与恢复](./portable.md)。
+
+**本轮变化**　新在线私聊按完整 UTF-8 字节及协议开销估算输入，预留最大输出。预估可能提高，选入的历史可能缩短，实际用量仍看服务回传。已保存的旧任务按原口径重建核对，保留原始价格与流水。未使用的旧批准失效。
+
+**发送与恢复**　同一会话为两种模式分别保存输入。模拟记录留在本机。在线请求只用双方共同知情且可向当前服务直接表达的资料。发送只批准本轮，预估严格超过提醒另核对费用。发出后可继续输入。结果未知先点「核对发送」，只查询原操作。查不到可继续核对，在线可作废未提交的请求后重新预览，模拟可明确按原操作重发。断线后补取，自动恢复耗尽可点「重新连接」。副本不会自动导入或重新发出。
 
 **上一个正式版 · v0.1.0-alpha.3** 可用一句灵感构思世界和角色。支持七组档案、带图草稿、独立外观、指定实例知情、多人共享预览和分组填入。该版未开放正式聊天与小说正文，后台模拟保持关闭。见[本版更新与升级说明](./portable.md)、[封版记录](./DreamFlow-Development-Plan.md#alpha3-封版范围)、[preview.9 体验验收](./DreamFlow-Preview9-Verification.md)、[preview.8 整改与验收](./DreamFlow-Preview8-Verification.md)、[创作流程](./DreamFlow-Preview7-Verification.md)和[业务验收](./DreamFlow-Preview6-Verification.md)。
 
@@ -29,13 +33,13 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 **世界与费用** 在世界列表点「从灵感创建」。人物、关系、共同往事和冲突作为背景建议，点「保存世界」仅保存普通世界。每次在线确认只发一笔，可能计费。请先核对服务地址、展开的提示、资料、上限和价格。方向与后续细化分别计费。草稿会在本机暂存，「留稿关闭」后可继续。原始回复是 24 小时临时副本，不随备份迁移。
 
-**通用模型执行器** 隔离试聊和 TP-03 已共用独立任务、预算预留、流式接收与中断恢复。正式创作共用上述执行器，独立演练仍仅限本地。DeepSeek deepseek-flash 已完成[四笔创作流程验证](./DreamFlow-Preview6-Verification.md)、[六类真实质量补测](./DreamFlow-Preview8-Quality.md)、[提示词优化前后对比](./DreamFlow-Preview8-Prompt-Comparison.md)和[核心与路人分档复测](./DreamFlow-Preview8-Level-Comparison.md)。生成档案后，请重点核对指定的事件、取舍和长期目标。修改范围不会隐含读取权限，模型也可能改变未提供的旧事实，采纳前请对照预览。试聊仍只显示最近一轮。切换页面、托盘和重建窗口后可补取结果。不能确认是否已发送时请先核对用量，应用不会自动重发。详见[技术设计 §5.7](./DreamFlow-Technical-Design.md#57-任务恢复与独立结算)和[验收记录](./DreamFlow-Preview5-Verification.md)。
+**通用模型执行器** 隔离试聊和 TP-03 已共用独立任务、预算预留、流式接收与中断恢复。正式创作和在线私聊共用上述执行器，独立演练仍仅限本地。DeepSeek deepseek-flash 已完成[四笔创作流程验证](./DreamFlow-Preview6-Verification.md)、[六类真实质量补测](./DreamFlow-Preview8-Quality.md)、[提示词优化前后对比](./DreamFlow-Preview8-Prompt-Comparison.md)和[核心与路人分档复测](./DreamFlow-Preview8-Level-Comparison.md)。生成档案后，请重点核对指定的事件、取舍和长期目标。修改范围不会隐含读取权限，模型也可能改变未提供的旧事实，采纳前请对照预览。试聊仍只显示最近一轮。切换页面、托盘和重建窗口后可补取结果。不能确认是否已发送时请先核对用量，应用不会自动重发。详见[技术设计 §5.7](./DreamFlow-Technical-Design.md#57-任务恢复与独立结算)和[验收记录](./DreamFlow-Preview5-Verification.md)。
 
 **preview.5 联合评审整改** 正文副本丢失、过期或损坏时保留原费用并禁止采纳。若恢复试聊时提示暂时无法读取，请保留当前轮，解除占用后重启重读。旧备份合并演练会标记无法配对的流水并拦截原操作号，整库恢复界面尚未开放。参见 [Kimi 原报告](./DreamFlow-Joint-Review-v0.1.0-alpha.3-preview.3-5-Kimi.md)和[七项处置](./DreamFlow-Development-Plan.md#preview5-联合评审处置)。
 
 **本机图片** 可在世界编辑中设置封面，在个人资料中设置头像，在角色详情中添加多套外观和相册。创建时固定上级选择，后续手动换装。文件选择、拖放或在图片框粘贴，支持静态 PNG、JPEG、WebP。上限及手动核对见[试用说明](./portable.md)。原图纳入备份，缩略图可重建，图片不会随文字发给模型。
 
-**升级** 从原 preview.1、alpha.3 或更早版本更新前请先备份，右键托盘图标完全退出，在新文件夹解压。本次升级至第十四版，保留原流水与旧 Messages，不自动将旧消息归入新私聊。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
+**升级** 从原 preview.1、alpha.3 或更早版本更新前请先备份，右键托盘图标完全退出，在新文件夹解压。本次升级至第十五版，保留原流水与旧 Messages，不自动将旧消息归入新私聊。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
 
 **试用角色** 进入「角色 → 手动创建」，用一句灵感、姓名或立绘建立原型。路人到核心共用七组资料。建立世界版本后选择「加入分支」，设置别名、备注和初始关系。修改世界版本后，点「对比差异」逐个勾选要更新的实例。原型改名不改已有世界版本。
 
@@ -113,14 +117,21 @@ dotnet run --project Checks --no-build -- --models
 dotnet run --project Checks --no-build -- --executor
 dotnet run --project Checks --no-build -- --creation
 dotnet run --project Checks --no-build -- --chat
+dotnet run --project Checks --no-build -- --context
+dotnet run --project Checks --no-build -- --estimates
+dotnet run --project Checks --no-build -- --preview-order
+dotnet run --project Checks --no-build -- --http-crash
+dotnet run --project Checks --no-build -- --online-chat
 dotnet run --project Checks --no-build -- --tp01
 dotnet run --project Checks --no-build -- --a31
 ```
 
+- `--estimates`、`--preview-order`、`--http-crash` 分别包含在 `--context`、`--online-chat` 和 `--a31` 中。旧版二进制兼容验证单独运行，见[所需原包与命令](./DreamFlow-Alpha4-Preview2-3-Remediation.md#旧版任务兼容性)。
+- `--context` 覆盖固定稿、共同知情与最终 POST，`--online-chat` 使用内存 HTTP 覆盖在线批准、费用、收件和撤销。两者均无需真实密钥。
 - `--chat` 验证私聊服务、非法直写、收件与账本隔离，`--schema` 验证升级、真实 SQL 故障和备份，`--tp01` 验证跨会话交错，`--a31` 验证子进程中断与恢复。单独运行 `dotnet run --project Desktop --no-build -- --chat-smoke` 可复验桌面私聊，完整 `--smoke` 已包含。设置 `DREAMFLOW_PREVIEW` 为独立新路径前缀可留截图。
 - `--executor` 包含[候选恢复与旧备份合并](./Checks/CallRecoveryChecks.cs)，`--models` 使用内存 HTTP 处理器复核在线账本与模拟账本隔离。两项均不请求真实服务。
 - 前端源码改动后重新构建前端，再运行 dotnet build。Checks 使用独立临时库和 [模拟剧本](./Checks/sample.json)。桌面冒烟测试会在系统临时目录生成独立资料，打开真实窗口，验证界面、备份、托盘与宿主重建后自动退出。
 - Debug 默认使用 `%LOCALAPPDATA%\DreamFlow.Dev`，发布版使用 `%LOCALAPPDATA%\DreamFlow`。可在启动前点源 `. ./example.ps1` 使用独立示例目录，或设置 `DREAMFLOW_DATA` 指向程序目录之外的绝对路径。
 - 运行 `./package.ps1` 生成自包含便携包，脚本会在压缩前验证启动。解压与更新说明见 [便携版](./portable.md)。
-- alpha.3 在另一源码目录用本机缓存核对锁文件。离线时可用 `npm.cmd --prefix Web ci --offline --no-audit --no-fund`、`dotnet restore --locked-mode -p:NuGetAudit=false -m:1` 和 `dotnet build --no-restore -p:UseSharedCompilation=false -m:1`。缓存必须完整。这次没有联网审计依赖。自包含包可直接运行 `.\DreamFlow.exe --smoke`，使用独立临时目录。
+- alpha.3 和本次内部版均在另一源码目录用本机缓存核对锁文件。离线时可用 `npm.cmd --prefix Web ci --offline --no-audit --no-fund`、`dotnet restore --locked-mode -p:NuGetAudit=false -m:1` 和 `dotnet build --no-restore -p:UseSharedCompilation=false -m:1`。缓存必须完整。这次没有联网审计依赖。自包含包可直接运行 `.\DreamFlow.exe --smoke`，使用独立临时目录。
 - 125% 实测时先将 Windows 测试屏设为 125%，在该屏启动新的测试进程。PowerShell 中可用 `dotnet run --project Desktop --no-build -e DREAMFLOW_SMOKE_DPI=120 -- --smoke`。空库、恢复测试和重启三次宿主启动均须输出 `DPI host=120 web=1.25`，不匹配时测试失败。常规回归不设置该变量和截图前缀。

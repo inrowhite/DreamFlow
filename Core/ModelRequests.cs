@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat }
 
 public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control);
 public record ProfileScope(Guid WorldId,Guid BranchId,Guid InstanceId,Guid[] Viewers);
@@ -57,7 +57,7 @@ internal sealed class CallPlan
 
     internal void Verify(Store db,bool online,Billing? ledger=null)
     {
-        if(Owner.Purpose==CallPurpose.LocalChat)
+        if(Owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat)
         {
             PrivateChat.Verify(db,this,online,ledger);
             return;
@@ -103,6 +103,8 @@ internal sealed class CallPlan
 
     internal static bool Current(Store db,CallOwner owner,Quote quote)
     {
+        if(owner.Purpose==CallPurpose.OnlineChat)
+            return quote.Request.Provider!=Guid.Empty && PrivateChat.Current(db,owner);
         if(owner.Purpose==CallPurpose.LocalChat)
             return quote.Request.Provider==Guid.Empty && PrivateChat.Current(db,owner);
         var book=Agents.Load(db);

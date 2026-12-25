@@ -88,10 +88,27 @@ static class ChatIntegrityChecks
         Store.Initialize(p);
         using var local=new ModelCallExecutor(p,new MockCompletions());
         var page=new PrivateChat(local).Page(room);
-        check(Snapshot(p,14)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
+        check(Snapshot(p,15)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
             page.Items[1].Avatar==art.Id && (await new Images(p).Read(art.Id,false)).Bytes.SequenceEqual(encoded.ToArray()),
             "populated v13 upgrade keeps transcript, draft, cursor, read mark, resources, operations and both ledgers");
         Backup.Verify(Backup.Create(p));
+
+        var prior=Old(parent,"v14-populated",14);
+        using(var sim=new ModelCallExecutor(prior,new MockCompletions()))
+        {
+            var chat=new PrivateChat(sim);
+            var previous=ChatChecks.Create(prior,chat);
+            await ChatChecks.Wait(sim,chat.Send(ChatChecks.Say(chat,previous,"原有记录")).TurnId!.Value);
+            chat.Edit(new(Key(),previous,1,"第十四版草稿",3));
+            Writes.Run(prior,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Chat15_Source BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
+            FailUpgrade(prior,14,"Chat15_Source",check);
+            Writes.Run(prior,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Chat15_Source"));
+            var snapshot=Snapshot(prior,14);
+            Store.Initialize(prior);
+            check(Snapshot(prior,15)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
+                "v14 to v15 preserves both sides, draft, operations, calls and charges");
+            Backup.Verify(Backup.Create(prior));
+        }
 
         var bad=Old(parent,"v13-anomaly",13);
         using var simulated=new ModelCallExecutor(bad,new MockCompletions());

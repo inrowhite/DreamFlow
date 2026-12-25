@@ -18,7 +18,7 @@ static class ChatRaces
     }
 
     // 群成员、日程和获知仅为测试夹具。消息、任务、版本与事务全部走正式路径。
-    static Guid Group(Store db,ChatThread pair,Guid third)
+    internal static Guid Group(Store db,ChatThread pair,Guid third)
     {
         var id=Key();
         db.ConversationScopes.Add(new(id,pair.BranchId,0));

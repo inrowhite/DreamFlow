@@ -12,6 +12,7 @@ public sealed record Setting(string Id, string Value);
 public sealed class Store(string file) : DbContext
 {
     public DbSet<Message> Messages => Set<Message>();
+    public DbSet<ChatPermit> ChatPermits => Set<ChatPermit>();
     public DbSet<ChatThread> ChatThreads => Set<ChatThread>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
     public DbSet<ChatVersion> ChatVersions => Set<ChatVersion>();
@@ -75,6 +76,7 @@ public sealed class Store(string file) : DbContext
         CallSchema.Configure(model);
         CreationSchema.Configure(model);
         ChatSchema.Configure(model);
+        OnlineChatSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

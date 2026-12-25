@@ -7,10 +7,10 @@ namespace DreamFlow.Core;
 public record OpenChat(Guid OperationId,Guid Revision,Guid CardId,string Label,bool ShowArt=false,
     Guid? WorldId=null,Guid? BranchId=null,Guid? InstanceId=null,Guid? EnvironmentId=null,bool Independent=false);
 public record ChatCard(Guid Id,string Label,string Me,string World,string Branch,int Edition,Guid? Avatar,
-    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId);
+    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo");
 public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode);
-public record ChatPage(ChatCard Room,ChatLineView[] Items,ChatInput Input,ChatProgress? Progress,bool More);
-public record ChatEdit(Guid OperationId,Guid ConversationId,long Revision,string Text,int Caret);
+public record ChatPage(ChatCard Room,ChatLineView[] Items,ChatInput Input,ChatProgress? Progress,bool More,ChatInput OnlineInput,ChatUsage? Usage);
+public record ChatEdit(Guid OperationId,Guid ConversationId,long Revision,string Text,int Caret,string Mode="demo");
 public record ChatPosition(Guid ConversationId,long Anchor,bool AlignEnd);
 
 public sealed partial class PrivateChat
@@ -18,9 +18,12 @@ public sealed partial class PrivateChat
     readonly ModelCallExecutor engine;
     readonly Profile profile;
     readonly Func<Task>? notify;
-    public PrivateChat(ModelCallExecutor simulation,Func<Task>? notify=null)
+    readonly ModelCallExecutor? live;
+    public PrivateChat(ModelCallExecutor simulation,Func<Task>? notify=null,ModelCallExecutor? online=null)
     {
         if(simulation.Online) throw new CatalogError("当前仅支持本地模拟。");
+        if(online!=null && (!online.Online || online.Profile!=simulation.Profile)) throw new CatalogError("在线执行器与当前资料库不符。");
+        live=online;
         engine=simulation;
         profile=engine.Profile;
         this.notify=notify;
@@ -134,14 +137,14 @@ public sealed partial class PrivateChat
         if(recent?.Length>72) recent=recent[..72]+"…";
         return new(room.Id,room.Label,me,name,branch.Name,db.CardRevisions.Find(actor.CardRevisionId)!.Number,
             picture?.Avatar??picture?.Portrait,picture?.Portrait??picture?.Avatar,Picture(db,room,true)?.Avatar,
-            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,world.Archived,room.ActorId);
+            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,world.Archived,room.ActorId,latest?.Mode??"demo");
     }
-    static IQueryable<ChatLineView> Lines(Store db,Guid id,long after,long? before)
+    static IQueryable<ChatLineView> Lines(Store db,Guid id,long after,long? before,bool demoOnly=false)
     {
         var rows=from m in db.ChatMessages.AsNoTracking()
         join t in db.ChatThreads on m.ConversationId equals t.Id
         join v in db.ChatVersions on m.Id equals v.MessageId
-        where t.Id==id && !m.Disabled && m.Mode=="demo" && m.Sequence>after && (before==null || m.Sequence<before)
+        where t.Id==id && !m.Disabled && (m.Mode=="demo" || !demoOnly && m.Mode=="online") && m.Sequence>after && (before==null || m.Sequence<before)
             && v.Number==1
         select new {m,t.UserId,v};
         var ordered=after>0?rows.OrderBy(x=>x.m.Sequence):rows.OrderByDescending(x=>x.m.Sequence);
@@ -166,17 +169,19 @@ public sealed partial class PrivateChat
         var items=lines.Take(size).ToArray();
         if(after==0) Array.Reverse(items);
         return new(Describe(db,room),items,db.ChatInputs.Find(id)!,
-            Progress(db,room),lines.Length>size);
+            Progress(db,room),lines.Length>size,OnlineDraft(db,room),LatestUsage(db,room));
     }
     public ChatInput Edit(ChatEdit edit) => Writes.Run(profile,db=>{
         var room=Room(db,edit.ConversationId);
-        var row=db.ChatInputs.Find(room.Id)!;
+        if(edit.Mode is not ("demo" or "online")) throw Changed();
+        var row=edit.Mode=="online"?OnlineDraft(db,room):db.ChatInputs.Find(room.Id)!;
         var digest=CallPlan.Hash(edit);
         if(Replay(db,edit.OperationId,digest)!=null) return row;
         if(row.Revision!=edit.Revision || edit.Text is null or {Length:>8000} || edit.Caret<0 || edit.Caret>edit.Text.Length)
             throw new CatalogError("输入草稿有更新或超过 8000 字，请保留输入并核对。");
         var next=row with {Revision=row.Revision+1,Text=edit.Text,Caret=edit.Caret};
-        db.Entry(row).CurrentValues.SetValues(next);
+        if(edit.Mode=="online") SaveOnline(db,next);
+        else db.Entry(row).CurrentValues.SetValues(next);
         db.ChatOperations.Add(new(edit.OperationId,digest,row.ConversationId));
         return next;
     });

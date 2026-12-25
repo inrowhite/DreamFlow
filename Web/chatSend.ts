@@ -1,13 +1,13 @@
 import type {Draft,Progress,Send} from './chat'
 
-type Edit=Pick<Draft,'conversationId'|'text'|'caret'|'revision'> & {operationId:string}
+type Edit=Pick<Draft,'mode'|'conversationId'|'text'|'caret'|'revision'> & {operationId:string}
 export type Local=Draft & {
   dirty:boolean;error:string;attempt?:Edit;busy:boolean
   sending?:Send;preparing?:boolean;checked?:boolean;cost?:string;held?:string;notice?:string
 }
-type Post=(path:string,body:Send)=>Promise<any>
+type Post=(path:string,body:Send|{preview:string;budget:string;estimate:number})=>Promise<any>
 type Storage={save:(d:Local)=>Promise<boolean>;journal:(d:Local)=>void}
-type Intent='send'|'check'|'resend'|'confirm'|Progress
+type Intent='withdraw'|'send'|'check'|'resend'|'confirm'|Progress
 type Outcome={state:'committed'|'unknown'|'unavailable'} | {state:'rejected';reason:string} |
   {state:'approval';estimate:number;currency:string;budget:string}
 
@@ -61,11 +61,13 @@ export function cancelCost(d:Local,storage:Storage){
 
 // 发送快照与下一条输入分离。旧草稿写入结束后才固定命令中的修订号。
 // 未确认前，下一条输入只写恢复副本，避免与发送事务争用同一草稿修订。
-export async function submit(d:Local,intent:Intent,post:Post,storage:Storage){
+export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,preview?:string){
   if(d.busy || d.held)return false
+  if(d.mode==='online' && (!d.sending && (!preview || d.dirty) || intent==='resend'))return false
   let cmd=d.sending
   if(cmd){
-    if(d.cost ? intent!=='confirm' : intent!=='check' && !(intent==='resend' && d.checked))return false
+    if(d.cost ? intent!=='confirm' : intent!=='check' && !(d.checked &&
+      (intent==='resend' || intent==='withdraw' && cmd.mode==='online')))return false
   }else if(typeof intent==='string' && (intent!=='send' || !d.text.trim()))return false
   d.busy=true
   d.notice=d.cost=undefined
@@ -74,7 +76,7 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage){
     if(!cmd){
       const retry=typeof intent==='object'?intent:undefined
       const saved=storage.save(d)
-      cmd={operationId:crypto.randomUUID(),conversationId:d.conversationId,revision:d.revision,
+      cmd={...(d.mode==='online'?{mode:'online' as const,preview}:{}),operationId:crypto.randomUUID(),conversationId:d.conversationId,revision:d.revision,
         messageId:retry?.messageId??crypto.randomUUID(),text:retry?'':d.text,retry:retry?.id}
       d.sending=cmd
       d.preparing=true
@@ -88,8 +90,33 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage){
       d.preparing=false
       d.sending=cmd={...cmd,revision:d.revision}
     }
+    if(intent==='confirm' && cmd.mode==='online'){
+      try{
+        if(!cmd.preview || !cmd.budget || cmd.approved==null)throw new Error()
+        const {cost}=await post('chat/cost',{preview:cmd.preview,budget:cmd.budget,estimate:cmd.approved})
+        if(!guid(cost))throw new Error()
+        d.sending=cmd={...cmd,cost,approved:undefined,budget:undefined}
+      }catch{
+        restoreText(d,cmd)
+        d.sending=undefined
+        d.notice='费用批准未生效，请重新核对本轮请求。'
+        return false
+      }
+    }
     // 费用确认后也先记录将要提交的完整快照，恢复时仍只允许核对。
     storage.journal(d)
+    if(intent==='withdraw'){
+      try{
+        const answer=await post('chat/withdraw',cmd)
+        if(answer.state==='withdrawn'){
+          restoreText(d,cmd)
+          d.sending=undefined
+          d.notice='原操作未提交，预览已作废。请重新核对后再发送。'
+          return false
+        }
+      }catch{ /* 仍保留原操作并只读核对 */ }
+      intent='check'
+    }
     const result=intent==='check'?await checkSend(post,cmd):await execute(post,cmd)
     switch(result.state){
       case 'committed':
@@ -111,7 +138,7 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage){
         break
       default:
         d.checked=result.state==='unknown'
-        d.notice=d.checked?'暂未查到提交记录，结果仍未知。可以继续核对，或按原操作重发。':'发送结果未知，请核对发送。'
+        d.notice=d.checked && cmd.mode==='online'?'尚未查到提交记录。请继续核对，避免重复付费。':d.checked?'暂未查到提交记录，结果仍未知。可以继续核对，或按原操作重发。':'发送结果未知，请核对发送。'
     }
     return false
   }finally{

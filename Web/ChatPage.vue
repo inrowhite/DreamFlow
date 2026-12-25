@@ -2,14 +2,40 @@
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
 import {ArrowDown,ChevronUp,Feather,MessagesSquare,PanelLeft,PanelRight,Plus,Search,SendHorizontal,Square,UserRound,X,NotebookPen} from '@lucide/vue'
 import {api,changes,connect,connected,connection} from './service'
-import {combine,sendKey,visibleRooms,type Line,type Room,type Page,type Progress} from './chat'
+import {combine,sendKey,visibleRooms,type Line,type Room,type Page,type Progress,type Usage} from './chat'
 import {flushDrafts,journal,remember,savedPosition,restoreDraft,save,session} from './chatDrafts'
 import {cancelCost,checkSend,pendingCopy,submit} from './chatSend'
+import ChatRequest from './ChatRequest.vue'
 import ZoomImage from './ZoomImage.vue'
 import './chat.css'
 
 const props=defineProps<{target:string}>()
-defineEmits<{people:[];notes:[]}>()
+const emit=defineEmits<{people:[];notes:[];settings:[];mode:[online:boolean]}>()
+const online=ref(false),previewId=ref<string>(),retry=ref<Progress>(),usage=ref<Usage>()
+const request=ref<InstanceType<typeof ChatRequest>>()
+watch(online,value=>emit('mode',value))
+const modeByRoom=new Set<string>()
+const pendingMode=ref(false)
+async function switchMode(){
+  const d=draft.value,r=room.value
+  if(!d || !r || pendingMode.value || d.sending || d.busy || d.held || composing)return
+  const seq=ticket
+  pendingMode.value=true
+  try{
+    if(!await save(d) || seq!==ticket)return
+    const page:Page=await api('chat/'+r.id)
+    if(seq!==ticket || d.dirty || d.sending)return
+    online.value=!online.value
+    if(online.value)modeByRoom.add(r.id);else modeByRoom.delete(r.id)
+    retry.value=undefined
+    previewId.value=undefined
+    draft.value=restoreDraft(online.value?page.onlineInput:page.input)
+    await nextTick()
+    grow()
+    if(draft.value)editor.value?.setSelectionRange(draft.value.caret,draft.value.caret)
+  }catch{if(seq===ticket)notice.value='切换模式失败，请重试。'}
+  finally{pendingMode.value=false}
+}
 const rooms=ref<Room[]>([]),room=ref<Room>(),lines=ref<Line[]>([]),progress=ref<Progress|null>()
 const draft=ref<ReturnType<typeof restoreDraft>>(), query=ref(''), search=ref<HTMLInputElement>()
 const shown=computed(()=>visibleRooms(rooms.value,query.value))
@@ -112,6 +138,7 @@ async function choose(id:string,latest=false,reload=false){
   selected=id
   working.value=true
   settling=true
+  online.value=modeByRoom.has(id);retry.value=undefined;previewId.value=undefined;usage.value=undefined
   room.value=undefined
   draft.value=undefined
   progress.value=null
@@ -137,7 +164,8 @@ async function choose(id:string,latest=false,reload=false){
     lines.value=page.items
     progress.value=connected.value?page.progress:null
     if(!page.items.length && mark){await choose(id,true);return}
-    const local=draft.value=restoreDraft(page.input)
+    usage.value=page.usage
+    const local=draft.value=restoreDraft(online.value?page.onlineInput:page.input)
     copies.value=recovery.filter(c=>c.texts.session!==session && (c.texts.pending || c.texts.held || c.texts.text!==local.text))
     await nextTick()
     if(seq!==ticket)return
@@ -194,7 +222,10 @@ async function refresh(){
     }
     room.value=page.room
     progress.value=page.progress
-    if(!composing && draft.value && page.input.revision>draft.value.revision)draft.value=restoreDraft(page.input)
+    usage.value=page.usage
+    const updated=online.value?page.onlineInput:page.input
+    if(!composing && draft.value && updated.revision>draft.value.revision)draft.value=restoreDraft(updated)
+    if(retry.value && retry.value.id!==page.progress?.id)retry.value=undefined
     issue.value=''
     if(stick){await nextTick();if(seq===ticket && pinned.value)bottom()}
   }catch{if(seq===ticket){issue.value='暂时无法同步会话，请重试。';progress.value=null}}
@@ -225,16 +256,19 @@ async function pageBy(back:boolean){
   }catch{if(seq===ticket)notice.value='历史加载失败，请重试。'}
   finally{if(seq===ticket){working.value=false;void refresh()}}
 }
-async function send(action?:Progress|'resend'|'confirm'){
+async function send(action?:Progress|'resend'|'confirm'|'withdraw'){
   const d=draft.value,r=room.value
   if(!r || !d || r.archived || d.busy || composing || !connected.value || d.held)return
   if(typeof action==='object' && !action.canRetry)return
+  if(typeof action==='object' && online.value){retry.value=action;return}
+  if(online.value && !d.sending && (!previewId.value || d.dirty))return
   notice.value=''
   const seq=ticket
-  const pending=submit(d,action??(d.sending?'check':'send'),api,storage)
+  const pending=submit(d,action??(d.sending?'check':retry.value??'send'),api,storage,previewId.value)
   await nextTick()
   if(seq===ticket){grow();editor.value?.focus()}
-  await pending
+  const committed=await pending
+  if(seq===ticket && committed && online.value){retry.value=undefined;request.value?.sent()}
   void refresh()
   await nextTick()
   if(seq===ticket)grow()
@@ -295,7 +329,7 @@ onBeforeUnmount(()=>{
           <span class="face"><img v-if="item.avatar" alt="" :src="'/api/images/'+item.avatar+'?small=true'"><UserRound v-else/></span>
           <span class="summary"><span class="row"><b>{{item.label}}</b><time v-if="item.time">{{stamp(item.time)}}</time></span>
             <small>{{item.world}} · {{item.branch}} · {{short(item.id)}}</small>
-            <span class="preview">{{item.archived?'已归档':'模拟'}} · {{item.recent || '还没有消息'}}</span></span>
+            <span class="preview">{{item.archived?'已归档':item.recentMode==='online'?'在线':'模拟'}} · {{item.recent || '还没有消息'}}</span></span>
         </button>
         <p v-if="!shown.length && ready">{{query?'未找到匹配的会话':'还没有私聊'}}</p>
       </div>
@@ -305,31 +339,31 @@ onBeforeUnmount(()=>{
       <div class="row chat-title">
         <button class="compact" aria-label="会话列表" @click="list=true;portrait=false"><PanelLeft/></button>
         <div class="who"><h1 data-room-title>{{room.label}}</h1><small>{{room.world}} · {{room.branch}} · {{short(room.id)}}</small></div>
-        <span class="demo-tag">本地模拟</span>
+        <button class="demo-tag" :class="{live:online}" data-mode :disabled="pendingMode || !!draft.sending || !!draft.held || room.archived" @click="switchMode" title="切换本地模拟与在线私聊，两种模式的输入和历史不混用">{{online?'在线私聊':'本地模拟'}} ▾</button>
         <button aria-label="随手记" title="随手记" @click="$emit('notes')"><NotebookPen/></button>
         <button aria-label="显示或隐藏人物" data-toggle-art title="人物与立绘" @click="toggleArt"><PanelRight/></button>
       </div>
-      <div class="chat-scroll" ref="box" tabindex="0" aria-label="模拟消息记录" @scroll="scrolled">
+      <div class="chat-scroll" ref="box" tabindex="0" aria-label="私聊消息记录" @scroll="scrolled">
         <div class="transcript">
           <button class="history" v-if="older" data-older :disabled="working" @click="pageBy(true)"><ChevronUp/>更早消息</button>
-          <div v-else class="start-note"><span>本地模拟 · 仅保存在本机</span></div>
+          <div v-else class="start-note"><span>{{online?'在线私聊 · 模拟记录不发送':'本地模拟 · 不调用在线服务'}}</span></div>
           <div v-if="!lines.length" class="intro">
             <span class="face"><img v-if="room.avatar" alt="" :src="'/api/images/'+room.avatar+'?small=true'"><Feather v-else/></span>
-            <h2>{{room.label}}</h2><p>从一句问候开始吧。</p><small>回复来自本地示例，不读取人物秘密。</small>
+            <h2>{{room.label}}</h2><p>从一句问候开始吧。</p><small>{{online?'先核对接收服务和资料范围，再发送。':'回复来自本地示例，不读取人物秘密。'}}</small>
           </div>
           <div v-for="(m,i) in lines" :key="m.id" :data-sequence="m.sequence">
             <div class="date" v-if="separated(i)">{{date(m.time)}}　{{time(m.time)}}</div>
             <div class="speech" :class="{mine:m.mine}">
               <span class="face"><img v-if="m.avatar" alt="" :src="'/api/images/'+m.avatar+'?small=true'"><UserRound v-else/></span>
-              <div><small>{{m.label}} · 模拟 <time>{{time(m.time)}}</time></small>
+              <div><small>{{m.label}} · {{m.mode==='online'?'在线':'模拟'}} <time>{{time(m.time)}}</time></small>
                 <div class="bubble" data-chat-message>{{m.text}}</div></div>
             </div>
           </div>
           <button v-if="newer" class="history" :disabled="working" @click="pageBy(false)">继续阅读<ArrowDown/></button>
           <div v-else-if="progress" class="response" aria-live="polite">
             <div v-if="progress.text" class="bubble partial" data-chat-partial>{{progress.text}}</div>
-            <div class="row" data-chat-state>{{progress.notice}} {{progress.charge==='pending'?'模拟用量待核对':''}}
-              <button v-if="!waiting && !room.archived && progress.canRetry" data-chat-retry :disabled="draft.busy || !!draft.sending || !!draft.held || !connected" @click="send(progress)">重试回复</button>
+            <div class="row" data-chat-state>{{progress.notice}} {{progress.charge==='pending'?(progress.mode==='online'?'在线用量待核对':'模拟用量待核对'):''}}
+              <button v-if="!waiting && !room.archived && progress.canRetry && (progress.mode==='online')===online" data-chat-retry :disabled="draft.busy || !!draft.sending || !!draft.held || !connected" @click="send(progress)">{{online?'核对重试':'重试回复'}}</button>
             </div>
           </div>
         </div>
@@ -343,10 +377,11 @@ onBeforeUnmount(()=>{
         <div v-else-if="issue" class="row warn" role="alert">{{issue}}<button @click="refresh">重试</button></div>
         <div v-if="notice || draft.error" class="row warn" role="alert">{{notice || draft.error}}
           <button v-if="draft.error" @click="save(draft)">重试保存</button><button v-else aria-label="关闭提示" @click="notice=''"><X/></button></div>
-        <div class="row warn" v-if="draft.cost">超过模拟单次提醒，预计 {{draft.cost}}
-          <button :disabled="!connected || room.archived" @click="send('confirm')">确认本次</button><button @click="cancelCost(draft,storage)">取消</button></div>
+        <div class="row warn" v-if="draft.cost">超过{{online?'在线':'模拟'}}单次提醒，预计 {{draft.cost}}
+          <button data-confirm-cost :disabled="!connected || room.archived" @click="send('confirm')">{{online?'批准本次费用':'确认本次'}}</button><button data-cancel-cost @click="cancelCost(draft,storage)">取消</button></div>
         <div v-if="draft.notice" class="row warn" role="status" data-send-result>{{draft.notice}}
-          <button v-if="draft.checked" data-resend-chat :disabled="!connected || room.archived" @click="send('resend')">按原操作重发</button>
+          <button v-if="draft.checked && online" :disabled="!connected || draft.busy" @click="send('withdraw')">作废未提交的请求</button>
+          <button v-if="draft.checked && !online" data-resend-chat :disabled="!connected || room.archived" @click="send('resend')">按原操作重发</button>
           <button v-if="!draft.sending" aria-label="关闭提示" @click="draft.notice=''"><X/></button>
         </div>
         <div class="copies" v-if="draft.held || draft.sending && !draft.busy || copies.length">
@@ -356,8 +391,8 @@ onBeforeUnmount(()=>{
             <button v-if="draft.held" @click="draft.held=undefined;journal(draft)">已核对，移除原文</button>
           </details>
           <details class="copy" v-for="copy in copies" :key="copy.id" data-chat-copy>
-            <summary>本会话有未确认的模拟{{copy.texts.pending?'发送记录':'草稿'}} · {{new Date(copy.time).toLocaleString()}}</summary>
-            <textarea aria-label="核对未确认的模拟草稿" readonly :value="copy.texts.text"></textarea>
+            <summary>本会话有未确认的{{copy.texts.pending?'发送记录':'草稿'}} · {{new Date(copy.time).toLocaleString()}}</summary>
+            <textarea aria-label="核对未确认的草稿" readonly :value="copy.texts.text"></textarea>
             <textarea v-if="copy.texts.held || copy.texts.pending" aria-label="核对原文" readonly
               :value="copy.texts.held || pendingCopy(room.id,copy.texts.pending)?.text || '回复重试或无法识别的记录'"></textarea>
             <button v-if="pendingCopy(room.id,copy.texts.pending)" data-check-copy :disabled="!connected || copy.checking" @click="checkCopy(copy)">核对发送</button>
@@ -366,15 +401,17 @@ onBeforeUnmount(()=>{
           </details>
         </div>
         <div v-if="room.archived" class="warn">世界已归档，恢复后可继续私聊。</div>
-        <div v-else class="input-wrap">
+        <ChatRequest v-else-if="online" ref="request" :room="room" :text="draft.text" :revision="draft.revision"
+          :retry="retry" :locked="draft.busy || !!draft.sending || draft.dirty" @cancel-retry="retry=undefined" @settings="$emit('settings')" @ready="previewId=$event"/>
+        <div v-if="!room.archived" class="input-wrap">
           <textarea data-chat-input ref="editor" :value="draft.text" aria-label="私聊输入" maxlength="8000"
-            placeholder="写下消息…" @input="input" @click="caret" @keyup="caret" @keydown="key" @compositionstart="composing=true" @compositionend="composing=false"></textarea>
+            :placeholder="online?'在线私聊 · 模拟历史不会发送':'写下消息…'" @input="input" @click="caret" @keyup="caret" @keydown="key" @compositionstart="composing=true" @compositionend="composing=false"></textarea>
           <div class="row send-bar">
             <button data-shortcut title="切换发送快捷键" @click="shortcut">{{enter?'Enter':'Ctrl+Enter'}} 发送<span> · {{enter?'Shift+Enter':'Enter'}} 换行</span></button>
             <small>{{draft.sending?'下一条暂存本机':draft.dirty?'保存中':draft.text?'草稿已保存':'仅本机'}}{{draft.text.length>6000?' · '+draft.text.length+'/8000':''}}</small>
             <button v-if="waiting" class="halt" :disabled="stopping" data-chat-stop @click="stop"><Square/>停止</button>
-            <button class="send" data-send-chat :disabled="!connected || draft.busy || !!draft.cost || !!draft.held || !draft.text.trim() && !draft.sending" @click="send()">
-              <SendHorizontal/>{{draft.busy?'确认中…':draft.sending && !draft.cost?'核对发送':waiting?'插话':'发送'}}</button>
+            <button class="send" data-send-chat :disabled="!connected || draft.busy || !!draft.cost || !!draft.held || !draft.sending && (online?!previewId || draft.dirty:!draft.text.trim())" @click="send()">
+              <SendHorizontal/>{{draft.busy?'确认中…':draft.sending && !draft.cost?'核对发送':retry?'确认重试':waiting?'插话':'发送'}}</button>
           </div>
         </div>
       </div>
@@ -383,14 +420,17 @@ onBeforeUnmount(()=>{
       <Feather/><h2>{{issue || (working || !ready?'正在加载会话…':'选择一位角色，开始私聊')}}</h2>
       <button v-if="connection==='disconnected'" data-reconnect @click="connect">重新连接</button>
       <button v-else-if="issue" @click="ready=false;refresh()">重新加载</button>
-      <p v-else>使用本地模拟回复，不会调用在线模型。</p>
+      <p v-else>默认使用本地模拟。进入会话后可另选在线模型。</p>
     </div>
     <div v-if="room" class="chat-art" :class="{opened:portrait,hidden:hide}">
       <div class="row"><span>人物</span><button aria-label="收起人物" @click="hide=true;portrait=false"><X/></button></div>
       <ZoomImage v-if="room.portrait" data-portrait :id="room.portrait" :title="room.label+'的立绘'" full/>
       <div class="no-look" v-else><UserRound/><span>暂无可展示的立绘</span></div>
       <div class="identity"><h2>{{room.label}}</h2><p>{{room.world}} · {{room.branch}}</p>
-        <small>人物档案第 {{room.edition}} 版 · {{short(room.id)}}</small><p>我的身份 · {{room.me}}</p></div>
+        <small>人物档案第 {{room.edition}} 版 · {{short(room.id)}}</small><p>我的身份 · {{room.me}}</p>
+          <small v-if="usage" data-live-usage>最近在线 · {{usage.service}} {{usage.model}}<br>
+            {{usage.state==='pending'?'待核对':usage.state==='settled'?'已结算':usage.state==='released'?'已释放':'预留中'}} · {{usage.amount??usage.estimate}} {{usage.currency}}
+            <template v-if="usage.tokens"> · {{usage.tokens.input}} 入 / {{usage.tokens.output}} 出</template></small></div>
     </div>
   </div>
 </template>

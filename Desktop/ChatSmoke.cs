@@ -62,18 +62,22 @@ static class ChatSmoke
         await Helpers();
         if(restart)
         {
-            await expect("titleChat()==='清霜' && input()?.value==='草稿甲' && messages()===7 && el('[data-shortcut]').innerText.startsWith('Enter')","chat cold restart, target, messages and shortcut");
+            await expect("titleChat()==='清霜' && input()?.value==='草稿甲' && messages()===9 && el('.transcript').innerText.includes('三钱一包') && el('[data-shortcut]').innerText.startsWith('Enter')","chat cold restart, target, messages and shortcut");
             await Js("selectChat('阿舟')");
             await expect("input()?.value==='草稿乙' && messages()===2","chat second draft survives restart");
             var core=window.Web.CoreWebView2;
             bool drop=true,deny=false;
             int dropped=0,failedNegotiations=0,negotiations=0;
+            var fourthDenial=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var retryClock=new System.Diagnostics.Stopwatch();
             void LosePoll(object? _,CoreWebView2WebResourceRequestedEventArgs e)
             {
                 var path=new Uri(e.Request.Uri).AbsolutePath;
                 if(path=="/changes/negotiate"){
                     if(!deny){negotiations++;return;}
                     failedNegotiations++;
+                    Console.WriteLine($"chat rejected negotiation {failedNegotiations} at {retryClock.ElapsedMilliseconds} ms");
+                    if(failedNegotiations==4) fourthDenial.TrySetResult();
                 }
                 else if(drop && path=="/changes" && e.Request.Method=="GET"){drop=false;dropped++;}
                 else return;
@@ -100,17 +104,19 @@ static class ChatSmoke
             await expect("sent.length===1 && checked.length===1 && sent[0]===checked[0] && !input()?.value && !input()?.readOnly","chat HTTP 507 after commit checked once by identical read-only command");
             if(dropped!=1 || negotiations!=1)throw new InvalidOperationException();
             await Js("window.fetch=originalFetch");
+            retryClock.Start();
             drop=deny=true;
             await notify();
             await expect("el('.shell').dataset.connection==='reconnecting' && !el('[data-ready]')","chat poll broken, reconnecting");
-            for(int i=0;i<220 && failedNegotiations<4;i++)await Task.Delay(250);
+            // 等实际第四次拒绝，避免把隐藏窗口计时器的调度误差当作终态。窗口保留全程超时保护。
+            await fourthDenial.Task;
             await expect("!!el('[data-reconnect]') && el('.shell').dataset.connection==='disconnected' && el('[data-send-chat]').disabled","chat automatic attempts exhausted, terminal reconnect control");
             if(dropped!=2 || failedNegotiations!=4)throw new InvalidOperationException();
             Console.WriteLine($"PASS chat real disconnect polls={dropped} rejected negotiations={failedNegotiations}");
             using var db=new Store(profile.Database);
-            if(db.ChatThreads.Count()!=2 || db.ChatMessages.Count()!=11 || db.Charges(true).Any())
+            if(db.ChatThreads.Count()!=2 || db.ChatMessages.Count()!=13 || db.Charges(true).Single().State!="settled")
                 throw new InvalidOperationException();
-            Console.WriteLine("PASS chat persisted exactly once and zero online ledger rows");
+            Console.WriteLine("PASS chat persisted exactly once and one isolated online ledger row");
             void AddLines(int first,int last)=>Writes.Run(profile,store=>{
                 var thread=store.ChatThreads.Single(t=>t.Label=="阿舟");
                 var scope=store.ConversationScopes.Find(thread.Id)!;
@@ -286,5 +292,123 @@ static class ChatSmoke
         await expect("!!el('[data-chat-copy]') && input()?.value==='草稿甲'","chat recovery never auto-imported");
         await Js("tap('[data-chat-copy] summary');tap('[data-chat-copy] button')");
         await expect("!el('[data-chat-copy]')","chat recovery discarded explicitly");
+        await Js("tap('[data-mode]')");
+        await expect("el('[data-request]')?.innerText.includes('尚未选择')","online empty configuration");
+        await expect("el('[data-ledger]')?.innerText.includes('在线账本')","online ledger shortcut");
+        await Capture("no-model");
+        var vault=new WindowsCredentials(profile);
+        var catalog=new ModelCatalog(profile,vault);
+        var provider=catalog.Save(new(Guid.Empty,Guid.Empty,new("离线验收","https://chat.invalid/v1",[
+            new("merchant",8192,512,1,true,false,true,"priced","CNY",1,6,null,""),
+            new("counter",8192,512,1,true,false,true,"priced","CNY",2,6,null,"")])));
+        var row=catalog.List().Single(p=>p.Id==provider);
+        catalog.Bind(provider,row.Revision,vault.Protect(row.Spec.Address,Guid.NewGuid().ToString("N")));
+        await Js("tap('[data-mode]')");
+        await expect("input()?.value==='草稿甲'","demo draft isolated");
+        await expect("el('[data-ledger]')?.innerText.includes('模拟账本')","demo ledger shortcut");
+        await Js("tap('[data-mode]');");
+        await expect("el('[data-chat-model]')?.options.length===3","online model available");
+        await Js("tap('[data-request]');const picker=el('[data-chat-model]');picker.selectedIndex=1;picker.dispatchEvent(new Event('change'));tap('[data-use-model]')");
+        await expect("!!el('[data-chat-allow]:enabled')","review target before enabling");
+        await Capture("scope");
+        await Js("tap('[data-chat-allow]')");
+        await expect("!el('.request-sheet[open]') && el('[data-request]').innerText.includes('已授权')","limited scope confirmed");
+        await Js("writeChat('这药怎么卖？')");
+        await expect("!!el('[data-estimate]')","preview token and price");
+        await Js("tap('[data-request]')");
+        await expect("el('[data-chat-preview]')?.innerText.includes('这药怎么卖') && !/草稿甲|私人资料|隐藏/.test(el('.request-sheet').innerText)","private request details, no demo draft");
+        await Js("el('[data-chat-preview]').scrollIntoView()");
+        await Capture("preview");
+        await Js("tap('[data-request-close]')");
+        foreach(var size in new Size[]{new(1920,1080),new(1366,768),new(1100,650),new(1058,709),new(930,500),new(720,480)})
+        {
+            window.Size=size;
+            await expect("!!el('[data-estimate]') && el('.compose').scrollWidth<=el('.compose').clientWidth+1 && el('[data-send-chat]').getBoundingClientRect().bottom<=innerHeight && el('.chat-scroll').clientHeight>65","online preview fits "+size.Width);
+            await Capture("online-"+size.Width);
+        }
+        window.Size=new(1366,768);
+        window.Web.ZoomFactor=1.25;
+        await expect("el('.compose').scrollWidth<=el('.compose').clientWidth+1 && input().clientWidth>160","online preview 125% zoom");
+        await Capture("online-zoom");
+        window.Web.ZoomFactor=1;
+        await Js("tap('[data-send-chat]')");
+        await expect("el('[data-send-result]')?.innerText.includes('预算不足') && input()?.value==='这药怎么卖？'","online zero budget refusal");
+        await Capture("budget");
+        var ledger=new Billing(profile,online:true);
+        ledger.Configure(new(Guid.Empty,"CNY",null,1,2,0,0));
+        await Js("tap('[data-request]');tap('[data-recheck]')");
+        await expect("!!el('[data-estimate]')","fresh quote after budget change");
+        await Js("tap('[data-request-close]');tap('[data-send-chat]')");
+        await expect("!!el('[data-cancel-cost]')","online extra cost is a separate decision");
+        await Capture("cost");
+        await Js("tap('[data-cancel-cost]')");
+        await expect("input()?.value==='这药怎么卖？' && !!el('[data-estimate]')","cost cancellation retains input");
+        // 后端已经先后完成两个请求，前端先收到 B，再收到 A。与服务端构建逆序是两个不同的窗口。
+        await Js("""
+            const previewFetch=window.fetch, deferredPreviews=[], delivered=[];
+            let currentPreview;
+            window.fetch=async (p,o)=>{
+              const r=await previewFetch(p,o);
+              if(p!=='/api/chat/preview' || !r.ok)return r;
+              const data=await r.json(), text=JSON.parse(o.body).text;
+              if(text==='延迟的旧报价' || text==='延迟的错误'){
+                await new Promise(resume=>deferredPreviews.push({resume,data}));
+                delivered.push(text);
+                return {ok:text!=='延迟的错误',json:async()=>text==='延迟的错误'?{error:'旧请求错误'}:data}
+              }
+              if(text==='这药怎么卖？')currentPreview=data;
+              return {ok:true,json:async()=>data}
+            };
+            writeChat('延迟的旧报价')
+            """);
+        await expect("deferredPreviews.length===1","server completed A before delivery");
+        await Js("writeChat('延迟的错误')");
+        await expect("deferredPreviews.length===2","second response held for stale error");
+        await Js("writeChat('');tap('[data-request]');picker.selectedIndex=2;picker.dispatchEvent(new Event('change'))");
+        await expect("!!el('[data-use-model]:enabled')","apply new model after old previews");
+        await Js("tap('[data-use-model]')");
+        await expect("el('[data-request]')?.innerText.includes('counter') && !!el('[data-chat-relation]')","B model selected");
+        await Js("const relation=el('[data-chat-relation]');relation.value='初识';relation.dispatchEvent(new Event('change'))");
+        await expect("!!el('[data-chat-allow]:enabled')","scope change enabled");
+        await Js("tap('[data-chat-allow]')");
+        await expect("!el('.request-sheet[open]') && el('[data-request]').innerText.includes('已授权')","B new scope authorized");
+        await Js("writeChat('这药怎么卖？')");
+        await expect("currentPreview?.payload.model==='counter' && !!el('[data-estimate]') && !!el('[data-send-chat]:enabled')","B delivered before A");
+        await Js("deferredPreviews.forEach(x=>x.resume());tap('[data-request]')");
+        await expect("""
+            delivered.length===2 && input().value==='这药怎么卖？' && el('[data-request]').innerText.includes('counter') &&
+            el('[data-estimate]')?.innerText.includes(String(currentPreview.quote.estimate)) &&
+            deferredPreviews.every(x=>x.data.id!==currentPreview.id && x.data.quote.estimate!==currentPreview.quote.estimate) &&
+            el('[data-chat-preview]')?.innerText.includes('双方关系：初识') && !el('.request-sheet [role=alert]') &&
+            JSON.stringify(JSON.parse(el('[data-chat-preview] pre').innerText))===JSON.stringify(currentPreview.payload)
+            ""","delayed A and old error preserve B text, model, materials, price and parameters");
+        await Capture("reverse");
+        await Js("window.fetch=previewFetch;tap('[data-request-close]');tap('[data-send-chat]')");
+        await expect("!!el('[data-confirm-cost]')","new expense review");
+        await Js("""
+
+            const onlineFetch=window.fetch,attempts=[],queries=[];
+            window.fetch=async(p,o)=>{
+              const r=await onlineFetch(p,o);
+              if(p==='/api/chat/send'){attempts.push(o.body);return new Response('{}',{status:500})}
+              if(p==='/api/chat/status')queries.push(o.body);
+              return r
+            };
+            tap('[data-confirm-cost]');tap('[data-confirm-cost]')
+            """);
+        await expect("el('[data-send-chat]').innerText.includes('核对发送') && messages()===9 && el('.transcript').innerText.includes('三钱一包')","online lost 500 after one real local commit");
+        await Js("writeChat('在线下一条');tap('[data-send-chat]')");
+        await expect("attempts.length===1 && queries.length===1 && attempts[0]===queries[0] && input().value==='在线下一条' && el('[data-live-usage]')?.innerText.includes('42 入 / 5 出')","online status only, next draft and meter");
+        await expect("JSON.parse(attempts[0]).preview===currentPreview.id","send uses B preview id");
+        var expected=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(await Js("currentPreview"));
+        var actual=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+            File.ReadAllText(Path.Combine(profile.Root,"Temp","chat-post.json")));
+        if(actual.GetProperty("address").GetString()!="https://chat.invalid/v1/chat/completions" ||
+            !System.Text.Json.JsonElement.DeepEquals(expected.GetProperty("payload"),actual.GetProperty("body")))
+            throw new InvalidDataException();
+        Console.WriteLine("PASS B exact private POST URI and full payload on memory transport");
+        await Capture("settled");
+        await Js("window.fetch=onlineFetch;tap('[data-mode]')");
+        await expect("input()?.value==='草稿甲'","local text restored after preview");
     }
 }

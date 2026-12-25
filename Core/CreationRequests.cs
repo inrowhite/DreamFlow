@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
@@ -208,7 +207,7 @@ public sealed partial class CreationStudio
         int recommended=directions?1024:level==null?2048:Math.Min(keys.Length*512+256,level switch {
             "extra"=>768,"normal"=>1536,"major"=>2560,_=>4096});
         int output=input.Output==0?Math.Min(recommended,model.Output):input.Output;
-        int count=messages.Sum(line=>spec==null?Agents.Tokens(line.Content):Encoding.UTF8.GetByteCount(line.Content))+(spec==null?16:48);
+        int count=messages.Sum(line=>spec==null?Agents.Tokens(line.Content):Agents.OnlineTokens(line.Content))+(spec==null?16:48);
         if(output<1 || output>model.Output || count>Math.Min(model.Context,agent.Context)-output)
             throw new CatalogError("请缩短参考资料或调整本次输出上限，须满足模型和 Agent 上下文。");
         var quote=Billing.Calculate(db,new(charge,target.Provider,target.Model,count,output,false),billing.Settings(db));

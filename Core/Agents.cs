@@ -99,6 +99,8 @@ public sealed class Agents(Profile profile)
             ?? throw new CatalogError("所选模型不可用，请重新选择。");
     }
 
+    // 在线文本按完整 UTF-8 字节估算，协议开销由各请求契约另计。实际用量以服务回传为准。
+    internal static int OnlineTokens(string text) => System.Text.Encoding.UTF8.GetByteCount(text);
     internal static int Tokens(string text) => (System.Text.Encoding.UTF8.GetByteCount(text)+1)/2;
     internal static TrialPreview Build(Store db, TrialInput input, Guid id, ChatLine[] history, Billing ledger, bool online)
     {
@@ -141,7 +143,7 @@ public sealed class Agents(Profile profile)
         var user=new ChatLine("user",(!string.IsNullOrWhiteSpace(input.Extra) && !agent.Template.Contains("{{selected_text}}")
             ? "本次参考资料：\n"+input.Extra+"\n" : "") + input.Text);
         int limit=Math.Min(agent.Context,model.Context)-agent.Output;
-        int Estimate(string s)=>online ? System.Text.Encoding.UTF8.GetByteCount(s) : Tokens(s);
+        int Estimate(string s)=>online ? OnlineTokens(s) : Tokens(s);
         int count=Estimate(system.Content)+Estimate(user.Content)+(online?48:16);
         if (count>limit) throw new CatalogError("必要内容和输出预留超出上下文，请缩短输入或调整上限。");
         int first=history.Length;
