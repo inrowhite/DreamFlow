@@ -25,6 +25,26 @@ static class WorldSmoke
                 else field.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer}))
               },type)
             };
+            // 合成文件输入的冒泡事件。系统选择器另做实机验证。
+            const cancelArt=()=>{
+              const inputs=[...document.querySelectorAll('dialog[open] .image-field input[type=file]')]
+              const dialog=inputs[0].closest('dialog')
+              const snapshot=()=>JSON.stringify([...dialog.querySelectorAll('input,textarea,select,img')]
+                .map(e=>[e.value,e.checked,e.src]))
+              const before=snapshot()
+              let reached=false
+              const onCancel=()=>{reached=true}
+              dialog.addEventListener('cancel',onCancel)
+              try{
+                for(const input of inputs){
+                  const trigger=input.nextElementSibling
+                  trigger.focus()
+                  input.dispatchEvent(new Event('cancel',{bubbles:true}))
+                  if(reached || document.activeElement!==trigger)return false
+                }
+                return dialog.matches(':modal') && before===snapshot()
+              }finally{dialog.removeEventListener('cancel',onCancel)}
+            };
             """;
 
     public static async Task Run(Form window, WebView2 web, Func<string,string,Task> expect, Profile profile)
@@ -58,6 +78,7 @@ static class WorldSmoke
         await expect("el('[data-world-name]')?.value==='九州仙途'","restore unfinished world");
         await Js("addArt('pick')");
         await expect("el('.world-dialog .image-field img')?.naturalWidth>0","binary picker preview");
+        await expect("cancelArt() && el('[data-world-name]').value==='九州仙途'","cancel cover picker keeps world form");
         await Capture("edit");
         await Js("""
             const beforeSave=window.fetch;

@@ -117,6 +117,10 @@ textarea { flex:1; min-height:0; resize:none; line-height:1.8; font-size:16px; m
   .tabs button {padding-block:4px}
   .sections button {padding:6px 8px}
 }
+@media(max-height:440px) {
+  aside {padding-block:6px}
+  aside .heading h2,aside>p,aside>textarea {margin-block:4px}
+}
 @media(max-width:720px) {
   .tabs {max-width:31%}
   .tabs button span {max-width:72px}

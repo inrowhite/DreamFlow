@@ -35,7 +35,7 @@ async function upload(files?:FileList|null) {
     <ZoomImage v-if="model" :id="model" :title="label" :class="{round:label.includes('头像'),cover:label.includes('封面')}"/>
     <div>
       <input hidden type="file" ref="picker" accept="image/png,image/jpeg,image/webp" :multiple="multiple"
-        @change="upload(picker?.files)" :aria-label="label"/>
+        @cancel.stop @change="upload(picker?.files)" :aria-label="label"/>
       <button type="button" :disabled="busy" @click="picker?.click()"><ImagePlus :size="17"/>{{ busy?'复制中…':(model?'更换':'添加')+label }}</button>
       <button type="button" v-if="model" :disabled="busy" @click="model=null">移除</button>
       <small v-if="model">{{label.includes('头像')?'圆形头像取景':label.includes('封面')?'封面取景示意':'缩略图取景'}} · 点击查看原图</small>

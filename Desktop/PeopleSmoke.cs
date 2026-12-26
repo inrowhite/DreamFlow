@@ -43,6 +43,12 @@ static class PeopleSmoke
         await expect("document.querySelectorAll('.wardrobe .image-field img').length===2","JPEG clipboard");
         await Js("addArt('pick',2)");
         await expect("!!el('.wardrobe fieldset .actions img')","album picker");
+        await Js("typeWorld('.wardrobe textarea','外观草稿')");
+        await expect("cancelArt() && !!el('[data-save-look]:enabled')","cancel portrait, avatar and album pickers");
+        await expect("""
+            el('[data-look-name]')?.value==='月下白衣' && el('.wardrobe textarea').value==='外观草稿' &&
+            document.querySelectorAll('.wardrobe dialog[open] img').length===3
+            ""","unsaved outfit text and images remain editable");
         await Js("tap('[data-save-look]')");
         await expect("el('.hero img')?.naturalWidth===540 && el('.hero').clientHeight>=285 && !!el('[data-switch]')","portrait and outfit");
         await Js("tap('.hero')");
@@ -228,6 +234,7 @@ static class PeopleSmoke
         await Js("tap('[data-inherit-avatar]')");
         await Js("addArt('paste',0,'image/jpeg')");
         await expect("!!el('.people dialog[open] .image-field img')","independent avatar");
+        await expect("cancelArt() && !el('[data-inherit-avatar]').checked","cancel avatar picker preserves identity override");
         await Js("named('小白');optionFor('[data-environment]','九州仙途');savePerson()");
         await expect("savedPerson() && userCard('听雨阁')?.innerText.includes('小白') && userCard('九州夜话')?.innerText.includes('白夜')",
             "local space identity");

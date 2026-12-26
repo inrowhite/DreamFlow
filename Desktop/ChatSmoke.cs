@@ -215,6 +215,14 @@ static class ChatSmoke
         await expect("!!el('[data-chat-stop]')","chat stop visible");
         await Js("tap('[data-chat-stop]')");
         await expect("!!el('[data-chat-retry]') && messages()===3","chat stop no partial commit");
+        window.Size=new(720,480);
+        await expect("""
+            input().clientHeight>24 && el('.chat-scroll').clientHeight>75 &&
+            el('[data-chat-retry]').getBoundingClientRect().bottom<=el('.chat-scroll').getBoundingClientRect().bottom+1 &&
+            el('[data-chat-retry]').getBoundingClientRect().top>=el('.chat-scroll').getBoundingClientRect().top-1
+            ""","retry action in message viewport");
+        await Capture("narrow-retry");
+        window.Size=new(1366,768);
         await Js("tap('[data-chat-retry]')");
         await expect("messages()===4 && !el('[data-chat-state]')","chat retry original input only");
         await Js("writeChat('草稿甲');tap('.new-chat')");
@@ -249,7 +257,7 @@ static class ChatSmoke
                 el('[data-room-title]').clientWidth>36 &&
                 el('.chat-scroll').scrollHeight-el('.chat-scroll').clientHeight-el('.chat-scroll').scrollTop<5
                 ""","chat layout "+size.Width);
-            Console.WriteLine($"chat window={window.Size} client={window.ClientSize} dpi={window.DeviceDpi} css="+await Js("[innerWidth,innerHeight,devicePixelRatio]"));
+            Console.WriteLine($"chat window={window.Size} client={window.ClientSize} dpi={window.DeviceDpi} zoom={window.Web.ZoomFactor} css="+await Js("[innerWidth,innerHeight,devicePixelRatio]"));
             await Capture(size.Width.ToString());
         }
         await Js("tap('[data-toggle-art]')");
@@ -320,17 +328,87 @@ static class ChatSmoke
         await Js("el('[data-chat-preview]').scrollIntoView()");
         await Capture("preview");
         await Js("tap('[data-request-close]')");
+        // 保留首次和最终判断帧，避免调整窗口时误读上个尺寸。仅记录几何和布尔值。
+        async Task PreviewLayout(string label)
+        {
+            var client=window.ClientSize;
+            var scale=(window.DeviceDpi/96.0*window.Web.ZoomFactor).ToString(System.Globalization.CultureInfo.InvariantCulture);
+            await Js("window.previewFrames={count:0}");
+            try
+            {
+                await expect($$"""
+                    (()=>{
+                      const estimate=el('[data-estimate]'), compose=el('.compose'), messages=el('.chat-scroll')
+                      const rect=s=>el(s).getBoundingClientRect(), price=estimate?.getBoundingClientRect()
+                      const bottom=rect('[data-send-chat]').bottom, delta=compose.scrollWidth-compose.clientWidth
+                      const visible=!!price && price.width>0 && price.height>0 && price.top>=0 && price.bottom<=innerHeight &&
+                        estimate.contains(document.elementFromPoint(price.x+price.width/2,price.y+price.height/2))
+                      // CSS 视口与物理客户区分别取整，允许各自一个像素的量化误差。
+                      const sized=Math.abs(devicePixelRatio-{{scale}})<0.001 &&
+                        Math.abs(innerWidth*devicePixelRatio-{{client.Width}})<=1+devicePixelRatio &&
+                        Math.abs(innerHeight*devicePixelRatio-{{client.Height}})<=1+devicePixelRatio
+                      const frame={css:[innerWidth,innerHeight,devicePixelRatio],sized,estimate:!!estimate,visible,
+                        width:[compose.scrollWidth,compose.clientWidth,delta],fits:delta<=1,bottom,inside:bottom<=innerHeight,
+                        messages:messages.clientHeight,tall:messages.clientHeight>65,title:rect('.chat-title').height,
+                        request:rect('.request-line').height,compose:rect('.compose').height,wrap:rect('.input-wrap').height,
+                        input:input().clientHeight,focused:document.activeElement===input(),priceFits:estimate?.scrollWidth<=estimate?.clientWidth}
+                      previewFrames.first??=frame
+                      previewFrames.last=frame
+                      previewFrames.count++
+                      return sized && frame.estimate && visible && frame.priceFits && frame.fits && frame.inside && frame.tall
+                    })()
+                    """,label);
+            }
+            finally
+            {
+                Console.WriteLine($"preview window={window.Size} client={client} dpi={window.DeviceDpi} zoom={window.Web.ZoomFactor} "+
+                    await Js("previewFrames"));
+            }
+        }
         foreach(var size in new Size[]{new(1920,1080),new(1366,768),new(1100,650),new(1058,709),new(930,500),new(720,480)})
         {
             window.Size=size;
-            await expect("!!el('[data-estimate]') && el('.compose').scrollWidth<=el('.compose').clientWidth+1 && el('[data-send-chat]').getBoundingClientRect().bottom<=innerHeight && el('.chat-scroll').clientHeight>65","online preview fits "+size.Width);
+            await PreviewLayout("online preview fits "+size.Width);
             await Capture("online-"+size.Width);
         }
         window.Size=new(1366,768);
         window.Web.ZoomFactor=1.25;
+        await PreviewLayout("online enlarged preview after restoring window");
+        await expect("el('.chat-scroll').scrollHeight-el('.chat-scroll').clientHeight-el('.chat-scroll').scrollTop<5","online zoom follows last message");
         await expect("el('.compose').scrollWidth<=el('.compose').clientWidth+1 && input().clientWidth>160","online preview 125% zoom");
         await Capture("online-zoom");
         window.Web.ZoomFactor=1;
+        window.Size=new(720,480);
+        await Js("""
+            input().focus()
+            writeChat('第一行\n第二行\n第三行\n第四行')
+            """);
+        await PreviewLayout("online multiline after shrinking again");
+        await expect("input().scrollHeight>input().clientHeight && el('.chat-scroll').scrollHeight-el('.chat-scroll').clientHeight-el('.chat-scroll').scrollTop<5","multiline scroll and last message anchor");
+        await Capture("multiline");
+        await Js("el('.chat-scroll').scrollTop=0");
+        await expect("!!el('.compose .jump')","reading history unpins chat");
+        window.Size=new(930,500);
+        await PreviewLayout("online resize while reading history");
+        await expect("!!el('.compose .jump') && el('.chat-scroll').scrollTop<5","resize preserves history reading");
+        await Js("tap('.compose .jump')");
+        await expect("!el('.compose .jump')","return to latest message");
+        window.Size=new(720,480);
+        await Js("writeChat('这药怎么卖？')");
+        await expect("!!el('[data-send-chat]:enabled') && !!el('[data-estimate]')","quote restored after multiline");
+        await Js("""
+            const modelLabel=el('[data-request] b'), shortLabel=modelLabel.textContent
+            modelLabel.textContent+='-long-model-name'.repeat(5)
+            """);
+        await expect("""
+            modelLabel.clientWidth>0 && modelLabel.scrollWidth>modelLabel.clientWidth &&
+            el('[data-estimate]').scrollWidth<=el('[data-estimate]').clientWidth &&
+            el('.compose').scrollWidth<=el('.compose').clientWidth+1
+            ""","long model label leaves full quote visible");
+        await Capture("long-model");
+        await Js("modelLabel.textContent=shortLabel;tap('[data-request]')");
+        await expect("!!el('.request-sheet:modal [data-chat-preview]')","request details reachable at minimum size");
+        await Js("tap('[data-request-close]')");
         await Js("tap('[data-send-chat]')");
         await expect("el('[data-send-result]')?.innerText.includes('预算不足') && input()?.value==='这药怎么卖？'","online zero budget refusal");
         await Capture("budget");
@@ -343,6 +421,8 @@ static class ChatSmoke
         await Capture("cost");
         await Js("tap('[data-cancel-cost]')");
         await expect("input()?.value==='这药怎么卖？' && !!el('[data-estimate]')","cost cancellation retains input");
+        await PreviewLayout("minimum preview after cost cancellation");
+        window.Size=new(1366,768);
         // 后端已经先后完成两个请求，前端先收到 B，再收到 A。与服务端构建逆序是两个不同的窗口。
         await Js("""
             const previewFetch=window.fetch, deferredPreviews=[], delivered=[];

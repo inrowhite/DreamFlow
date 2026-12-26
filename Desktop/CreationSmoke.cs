@@ -52,6 +52,7 @@ static class CreationSmoke
         await expect("!!el('.studio[open] [data-idea]')","one line assistant");
         await Js("typeWorld('[data-idea]','一个外冷内热、背负灭门之仇的女剑仙。');addArt('drop')");
         await expect("el('.studio img')?.naturalWidth>0 && !!el('[data-paths]:enabled')","creative draft portrait");
+        await expect("cancelArt() && !!el('.studio:modal [data-leave]:enabled')","cancel picker keeps creative draft open");
         await Layout("start");
         await Js("tap('[data-direct]')");
         await expect("el('[data-proof]')?.innerText.includes('生成角色档案') && !!el('[aria-label=返回修改]:enabled')","skip directions to preview a full draft");

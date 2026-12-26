@@ -78,7 +78,13 @@ function position(){
   const atEnd=!newer.value && node.scrollHeight-node.scrollTop-node.clientHeight<36
   void remember(r.id,Number(first?.dataset.sequence??0),atEnd)
 }
-const observer=new ResizeObserver(()=>{if(pinned.value && !settling)bottom()})
+let observedWidth=0,observedHeight=0
+const observer=new ResizeObserver(()=>{
+  if(!box.value)return
+  observedWidth=box.value.clientWidth
+  observedHeight=box.value.clientHeight
+  if(pinned.value && !settling)bottom()
+})
 watch(box,(node,old)=>{if(old)observer.unobserve(old);if(node)observer.observe(node)})
 function toggleArt(){
   if((root.value?.clientWidth??0)>1120){hide.value=!hide.value;portrait.value=false}
@@ -88,6 +94,8 @@ function toggleArt(){
 function scrolled(){
   const el=box.value
   if(!el || settling)return
+  // 缩放重排可能先触发 scroll，等 ResizeObserver 按原跟随状态定位。
+  if(pinned.value && (el.clientWidth!==observedWidth || el.clientHeight!==observedHeight))return
   pinned.value=!newer.value && el.scrollHeight-el.scrollTop-el.clientHeight<36
   clearTimeout(scrollTimer)
   scrollTimer=window.setTimeout(position,250)
