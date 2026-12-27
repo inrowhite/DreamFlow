@@ -88,7 +88,7 @@ static class ChatIntegrityChecks
         Store.Initialize(p);
         using var local=new ModelCallExecutor(p,new MockCompletions());
         var page=new PrivateChat(local).Page(room);
-        check(Snapshot(p,15)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
+        check(Snapshot(p,16)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
             page.Items[1].Avatar==art.Id && (await new Images(p).Read(art.Id,false)).Bytes.SequenceEqual(encoded.ToArray()),
             "populated v13 upgrade keeps transcript, draft, cursor, read mark, resources, operations and both ledgers");
         Backup.Verify(Backup.Create(p));
@@ -105,11 +105,36 @@ static class ChatIntegrityChecks
             Writes.Run(prior,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Chat15_Source"));
             var snapshot=Snapshot(prior,14);
             Store.Initialize(prior);
-            check(Snapshot(prior,15)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
-                "v14 to v15 preserves both sides, draft, operations, calls and charges");
+            check(Snapshot(prior,16)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
+                "v14 to v16 preserves both sides, draft, operations, calls and charges");
             Backup.Verify(Backup.Create(prior));
         }
 
+        var fifteen=Old(parent,"v15-history",15);
+        using(var demo=new ModelCallExecutor(fifteen,new MockCompletions()))
+        {
+            var chat=new PrivateChat(demo);
+            var id15=ChatChecks.Create(fifteen,chat);
+            await ChatChecks.Wait(demo,chat.Send(ChatChecks.Say(chat,id15,"第十五版")).TurnId!.Value);
+            chat.Position(new(id15,1,false));
+            chat.Edit(new(Key(),id15,0,"在线草稿",3,"online"));
+            Writes.Run(fifteen,db=>db.Database.ExecuteSqlRaw("CREATE TABLE ChatChanges(Id TEXT)"));
+            FailUpgrade(fifteen,15,"ChatChanges",check);
+            Writes.Run(fifteen,db=>db.Database.ExecuteSqlRaw("DROP TABLE ChatChanges"));
+            var saved=Snapshot(fifteen,15);
+            Store.Initialize(fifteen);
+            check(Snapshot(fifteen,16)==saved && chat.Page(id15) is {Input.Anchor:1,OnlineInput.Text:"在线草稿",Items.Length:2},
+                "v15 history, read position, separate online draft and ledger survive retry");
+        }
+        var orphan=Old(parent,"v15-orphan",15);
+        using(var demo=new ModelCallExecutor(orphan,new MockCompletions()))
+        {
+            var chat=new PrivateChat(demo);
+            var room15=ChatChecks.Create(orphan,chat);
+            await ChatChecks.Wait(demo,chat.Send(ChatChecks.Say(chat,room15,"来源异常")).TurnId!.Value);
+            Writes.Run(orphan,db=>db.Database.ExecuteSqlRaw("UPDATE ModelCalls SET ResultState='stale'"));
+            FailUpgrade(orphan,15,"invalid_chat_source",check);
+        }
         var bad=Old(parent,"v13-anomaly",13);
         using var simulated=new ModelCallExecutor(bad,new MockCompletions());
         var broken=new PrivateChat(simulated);

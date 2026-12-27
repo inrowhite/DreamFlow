@@ -54,7 +54,7 @@ public sealed class ModelGateway : IDisposable
         this.notify=notify;
         path=Path.Combine(profile.Root,"Temp",online?"online-trial.json":"trial.json");
         foreach (var file in new[]{path+".new",path+".invalid",path+".parts"})
-            if (File.Exists(file) && File.GetLastWriteTimeUtc(file)<DateTime.UtcNow.AddHours(-24)) CallJournal.Remove(file);
+            CallJournal.Remove(file,expiredOnly:true);
         try { Restore(); }
         catch (Exception e) when (CallStore.IsDataError(e))
         {
@@ -80,7 +80,7 @@ public sealed class ModelGateway : IDisposable
         File.Move(path+".new",path,true);
         if(value.State is "received" or "draft")
         {
-            try { File.Delete(path+".parts"); }
+            try { CallJournal.Delete(path+".parts"); }
             catch(IOException) { /* 完整副本已落盘，启动时按期限清理。 */ }
             catch(UnauthorizedAccessException) { }
         }
@@ -297,7 +297,7 @@ public sealed class ModelGateway : IDisposable
             File.Delete(path);
             File.Delete(path+".new");
             File.Delete(path+".invalid");
-            File.Delete(path+".parts");
+            CallJournal.Delete(path+".parts");
             history.Clear();
             turn=null;
             preview=null;

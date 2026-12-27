@@ -221,6 +221,8 @@ sealed class Shell : Form
         finally { recovering = false; }
     }
 
+    internal int VisibleActivations {get;private set;}
+
     public async Task<ActivationResult> RestoreWindow()
     {
         if (quitting || exiting || IsDisposed) return ActivationResult.Exiting;
@@ -228,6 +230,7 @@ sealed class Shell : Form
             return ActivationResult.Busy;
         if (Visible && WindowState != FormWindowState.Minimized)
         {
+            if(smoke)VisibleActivations++;
             // 可见时保留尚未提交的表单、选区和输入法状态。
             Activate();
             return ActivationResult.Opened;
@@ -265,9 +268,9 @@ sealed class Shell : Form
         throw new InvalidOperationException();
     }
 
-    public async Task VerifyChat(bool restart,Func<Task> notify)
+    public async Task VerifyChat(bool restart,LocalServer server)
     {
-        await ChatSmoke.Run(this,Expect,profile,restart,notify);
+        await ChatSmoke.Run(this,Expect,profile,restart,server);
         await LeaveWindow(true);
     }
     internal async Task ChatTray()
@@ -500,6 +503,9 @@ sealed class Shell : Form
     {
         var before=new Billing(profile).Capture().Entries.Length;
         await Web.ExecuteScriptAsync("""
+            // 只计数，不记录按键或内容。合成的 input 事件不计入。
+            window.trustedEdits=0
+            document.addEventListener('input',e=>{if(e.isTrusted)window.trustedEdits++},true)
             const trialEl=n=>document.querySelector('[data-'+n+']');
             const q=trialEl('question');q.value='重连时的试聊';q.dispatchEvent(new Event('input'));
             window.lostTrial=false;
@@ -524,8 +530,10 @@ sealed class Shell : Form
         {
             await Web.ExecuteScriptAsync("trialEl('send').click()");
             await Expect("window.lostTrial && !!document.querySelector('[data-ready]')","SignalR disconnect and reconnect");
-            await Expect("trialEl('turn')?.innerText.includes('重连时的试聊') && trialEl('turn').innerText.includes('已结算')",
-                "trial result after reconnect");
+            await SmokeCheck.Expect(Web,"agent-reconnect","trial result after reconnect","""
+                turn:!!trialEl('turn')?.innerText.includes('重连时的试聊'),
+                settled:!!trialEl('turn')?.innerText.includes('已结算')
+                """,()=>$"visible={Visible} view={Web.Visible} state={WindowState} added={new Billing(profile).Capture().Entries.Length-before}");
             if (!interrupted || new Billing(profile).Capture().Entries.Length!=before+1) throw new InvalidOperationException();
             Console.WriteLine("PASS one charge after SignalR reconnect");
         }
@@ -563,8 +571,44 @@ sealed class Shell : Form
         await Web.ExecuteScriptAsync("liveField('live-preview').click()");
         await Expect("!!liveField('live-send') && document.body.innerText.includes('Reply with only')","fixed TP preview");
         if (new Billing(profile,online:true).Capture().Entries.Length!=0) throw new InvalidOperationException();
-        await Web.ExecuteScriptAsync("liveField('live-send').click()");
-        await Expect("liveField('online-result')?.innerText.includes('已结算') && document.body.innerText.includes('已返回')","TP response and usage without push");
+        var ledger=new Billing(profile,online:true);
+        string TpState()
+        {
+            var rows=ledger.Capture().Entries;
+            var row=rows.FirstOrDefault();
+            return $"rows={rows.Length} state={row?.State} tokens={row?.Tokens?.Input}/{row?.Tokens?.Output}";
+        }
+        await Web.ExecuteScriptAsync("""
+            window.tpProbe={start:0,reads:0,ledger:0}
+            window.tpFetch=window.fetch
+            window.fetch=async(p,o)=>{
+              const response=await tpFetch(p,o)
+              if(p==='/api/online/trial/start' && response.ok)tpProbe.start++
+              if(p==='/api/online/trial' && response.ok)tpProbe.reads++
+              if(p==='/api/online/billing' && response.ok)tpProbe.ledger++
+              return response
+            }
+            liveField('live-send').click()
+            """);
+        try
+        {
+            // 无推送时每两秒补查一次，允许两个查询周期加一秒渲染余量。
+            await SmokeCheck.Expect(Web,"S-01","TP response and usage without push","""
+                accepted:tpProbe.start===1,read:tpProbe.reads>0,ledger:tpProbe.ledger>0,
+                settled:!!liveField('online-result')?.innerText.includes('已结算'),
+                returned:document.body.innerText.includes('已返回'),
+                usage:!!liveField('online-result')?.innerText.includes('输入 12 · 输出 2 Token'),
+                reply:liveField('online-result')?.querySelectorAll('.copy')[1]?.innerText==='OK'
+                """,TpState,100);
+            if(ledger.Capture().Entries is not [{State:"settled",Tokens:{Input:12,Output:2}}])
+                throw new InvalidOperationException("S-01 ledger");
+            Console.WriteLine("PASS TP confirmed one settled receipt and exact simulated usage");
+        }
+        finally
+        {
+            Console.WriteLine("S-01 "+TpState()+" "+await Web.ExecuteScriptAsync("tpProbe"));
+            await Web.ExecuteScriptAsync("window.fetch=tpFetch;delete window.tpFetch;delete window.tpProbe");
+        }
         if (Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW") is string path)
         {
             await Web.ExecuteScriptAsync("document.querySelector('main').scrollTop=0");

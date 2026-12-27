@@ -25,10 +25,18 @@ static class Program
             if(smoke)
             {
                 var chat=new Profile(Directory.CreateTempSubdirectory("DreamFlow-private-").FullName);
-                var trial=Run(chat,true,chat:true);
-                if(trial!=0)return trial;
+                var temp=Directory.CreateDirectory(Path.Combine(chat.Root,"Temp"));
+                var bad=Path.Combine(temp.FullName,"character-locked.json");
+                File.WriteAllText(bad,"{bad");
+                int trial;
+                using(File.Open(bad,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                    trial=Run(chat,true,chat:true);
+                if(trial==0 && File.Exists(bad))Console.WriteLine("PASS desktop startup, both ledgers and full exit with locked trial index");
+                else return 1;
                 trial=Run(chat,true,true,chat:true);
-                if(trial!=0 || chatOnly)return trial;
+                if(trial==0 && !File.Exists(bad))Console.WriteLine("PASS desktop restart clears unlocked residue");
+                else return 1;
+                if(chatOnly)return trial;
             }
             if (smoke)
             {
@@ -84,6 +92,7 @@ static class Program
             catch (IOException) { }
         }
         Store.Initialize(profile);
+        CharacterTrials.Cleanup(profile,false);
         new Billing(profile).Recover();
         new Billing(profile,online:true).Recover();
         if (smoke && !restart && !first && !chat)
@@ -105,6 +114,7 @@ static class Program
         using var window = new Shell(smoke, profile);
         using var activation = new InstanceActivation(profile);
         int result = 1;
+        int scriptErrors=0,unhandled=0;
         using var timeout = new System.Windows.Forms.Timer { Interval = 120000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
@@ -122,6 +132,13 @@ static class Program
             core.WebMessageReceived += (_, e) =>
             {
                 if (web != window.Web || e.Source != home.AbsoluteUri) return;
+                if(smoke && e.WebMessageAsJson is "\"smoke:error\"" or "\"smoke:unhandledrejection\"")
+                {
+                    if(e.WebMessageAsJson=="\"smoke:error\"")scriptErrors++;
+                    else unhandled++;
+                    Console.Error.WriteLine($"FAIL script error={scriptErrors} unhandledrejection={unhandled}");
+                    return;
+                }
                 if (e.WebMessageAsJson == "\"ready\"") ready.TrySetResult();
                 else if (e.WebMessageAsJson.StartsWith("\"chat:"))
                     window.ReceiveChat(e.TryGetWebMessageAsString()["chat:".Length..]);
@@ -162,6 +179,13 @@ static class Program
                 if (!ready.TrySetException(new IOException()))
                     window.BeginInvoke(async () => { if (web == window.Web) await window.RecoverBrowser(); });
             };
+            // 仅隔离冒烟统计顶层页面的脚本异常，换窗或重建浏览器也保留本次宿主的计数。
+            if(smoke)await core.AddScriptToExecuteOnDocumentCreatedAsync("""
+                if(window===window.top){
+                  for(const type of ['error','unhandledrejection'])
+                    window.addEventListener(type,()=>window.chrome.webview.postMessage('smoke:'+type))
+                }
+                """);
             core.Navigate(home.AbsoluteUri);
             await ready.Task.WaitAsync(TimeSpan.FromSeconds(30));
             if (web == window.Web) window.Ready = true;
@@ -182,7 +206,7 @@ static class Program
                     (window.DeviceDpi.ToString() != expected ||
                      double.Parse(ratio, System.Globalization.CultureInfo.InvariantCulture) != window.DeviceDpi / 96.0))
                     throw new InvalidOperationException("DPI mismatch");
-                if(chat) await window.VerifyChat(restart,server.NotifyChat);
+                if(chat) await window.VerifyChat(restart,server);
                 else if (first) await window.VerifyFirstRun();
                 else if (restart)
                 {
@@ -205,6 +229,11 @@ static class Program
             }
         };
         Application.Run(window);
+        if(smoke)
+        {
+            Console.WriteLine($"script-audit error={scriptErrors} unhandledrejection={unhandled}");
+            if(scriptErrors!=0 || unhandled!=0)return 1;
+        }
         return result;
     }
 }

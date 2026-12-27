@@ -19,7 +19,9 @@ sealed class LocalServer : IDisposable
     readonly WebApplication app;
     internal Task NotifyChat()=>app.Services.GetRequiredService<IHubContext<Changes>>().Clients.All.SendAsync("chat");
     readonly ModelCallExecutor simulationCalls;
+    internal readonly ChatSmoke.TrialTransport? TrialTest;
     readonly ModelCallExecutor onlineCalls;
+    readonly System.Threading.Timer expiry;
     readonly ModelGateway gateway;
     readonly ModelGateway online;
     sealed class SmokeResponse(Profile fixture) : HttpMessageHandler
@@ -37,8 +39,14 @@ sealed class LocalServer : IDisposable
             if(lines.GetArrayLength()!=2 || lines[1].GetProperty("content").GetString()!="这药怎么卖？" ||
                 !body.GetProperty("stream").GetBoolean() || request.Method!=HttpMethod.Post)throw new InvalidDataException();
             // 仅验收模式。保留测试地址和负载，不记录请求头。重复传输不得覆盖首笔证据。
-            await using(var file=new FileStream(Path.Combine(fixture.Root,"Temp","chat-post.json"),FileMode.CreateNew))
+            var second=File.Exists(Path.Combine(fixture.Root,"Temp","allow-regeneration"));
+            await using(var file=new FileStream(Path.Combine(fixture.Root,"Temp",second?"regeneration-post.json":"chat-post.json"),FileMode.CreateNew))
                 await System.Text.Json.JsonSerializer.SerializeAsync(file,new {address=request.RequestUri!.AbsoluteUri,body},cancellationToken:token);
+            if(second)return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("""
+                data: {"choices":[{"delta":{"content":"一包三钱。"},"finish_reason":"stop"}]}
+                data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":5}}
+                data: [DONE]
+                """)};
             return new HttpResponseMessage(HttpStatusCode.OK){Content=new StringContent("""
                 data: {"choices":[{"delta":{"content":"三钱一包。"},"finish_reason":"stop"}]}
                 data: {"choices":[],"usage":{"prompt_tokens":42,"completion_tokens":5}}
@@ -52,6 +60,8 @@ sealed class LocalServer : IDisposable
                 """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2}}""") };
         }
     }
+    record TrialRead(TrialKey Key,Target? Target);
+    record TrialCost(TrialKey Key,ChatCost Cost);
     record TrialCommand(Guid Id, bool Confirmed = false);
     readonly Profile profile;
     public Uri Home { get; }
@@ -133,12 +143,30 @@ sealed class LocalServer : IDisposable
         BillingApi.Map(app, profile);
         var agents = new Agents(profile);
         var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
-        simulationCalls=new(profile,new MockCompletions());
+        if(verify)TrialTest=new();
+        simulationCalls=new(profile,TrialTest is null?new MockCompletions():TrialTest);
         var vault=new WindowsCredentials(profile);
         onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse(profile) : null));
+        var trials=new CharacterTrials(simulationCalls,onlineCalls);
+        expiry=new System.Threading.Timer(_=>{
+            try {trials.Expire();}
+            catch(Exception e) when(e is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            { /* 正文仍按绝对期限拒读，下轮重新清理。 */ }
+        },null,TimeSpan.FromMinutes(1),TimeSpan.FromMinutes(1));
+        var trial=app.MapGroup("/api/character-trial");
+        trial.MapPost("/page",(TrialRead request)=>trials.Page(request.Key,request.Target));
+        trial.MapPost("/input",(CharacterTrialInput input)=>trials.Edit(input));
+        trial.MapPost("/preview",(TrialQuery input)=>trials.Preview(input));
+        trial.MapPost("/cost",(TrialCost input)=>new {cost=trials.Approve(input.Key,input.Cost)});
+        trial.MapPost("/send",(TrialSend input)=>trials.Send(input));
+        trial.MapPost("/stop",(TrialSend input)=>trials.Stop(input));
         var chat=new PrivateChat(simulationCalls,NotifyChat,onlineCalls);
         chat.Recover();
         var chats=app.MapGroup("/api/chat");
+        chats.MapGet("/{id:guid}/messages/{message:guid}",(Guid id,Guid message)=>chat.Record(id,message));
+        chats.MapPost("/impact",(ChatRevision input)=>chat.Impact(input));
+        chats.MapPost("/revise",(ChatRevision input)=>chat.Revise(input));
+        chats.MapPost("/revision-status",(ChatRevision input)=>chat.RevisionStatus(input));
         chats.MapPost("/options",(ChatChoice input)=>chat.Options(input));
         chats.MapPost("/model",(ChatPreference input)=>chat.SetModel(input));
         chats.MapPost("/authorize",(ChatGrant grant)=>chat.Authorize(grant));
@@ -155,6 +183,9 @@ sealed class LocalServer : IDisposable
             return new {removed=true};
         });
         chats.MapPost("/input",(ChatEdit edit)=>chat.Edit(edit));
+        chats.MapGet("/{id:guid}/retired",(Guid id,long? before)=>chat.Retired(id,before));
+        chats.MapPost("/display",(ChatDisplayEdit edit)=>chat.Display(edit));
+        chats.MapPost("/read",(ChatRead read)=>chat.MarkRead(read));
         chats.MapPost("/position",(ChatPosition position)=>chat.Position(position));
         chats.MapPost("/withdraw",(ChatSend command)=>chat.Withdraw(command));
         chats.MapPost("/status",(ChatSend command)=>chat.Status(command));
@@ -331,11 +362,13 @@ sealed class LocalServer : IDisposable
 
     public void Dispose()
     {
+        expiry.DisposeAsync().AsTask().GetAwaiter().GetResult();
         simulationCalls.Dispose();
         onlineCalls.Dispose();
         gateway.Dispose();
         online.Dispose();
         app.StopAsync().GetAwaiter().GetResult();
         app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        CharacterTrials.Cleanup(profile,true);
     }
 }

@@ -7,7 +7,7 @@ public record ChatCost(Guid Preview,decimal Estimate,Guid Budget);
 public record ChatUsage(string Model,string Service,string State,decimal Estimate,decimal? Amount,string Currency,Meter? Tokens);
 internal enum ChatEstimate { Preview3=1, Utf8=2 }
 internal record ChatProof(ChatChoice Choice,long Revision,Guid? Retry,bool Stream,DateTimeOffset Expires,DateOnly Day,
-    string Quote,string Operation,string Send,string? Cost,ChatEstimate Estimate=ChatEstimate.Preview3);
+    string Quote,string Operation,string Send,string? Cost,ChatEstimate Estimate=ChatEstimate.Preview3,ChatTarget? Rewrite=null);
 
 public sealed partial class PrivateChat
 {
@@ -89,10 +89,15 @@ public sealed partial class PrivateChat
             var proof=Evidence(p);
             if(dispatch!=null && (proof.Estimate!=ChatEstimate.Utf8 || dispatch.Clock>=proof.Expires || DateOnly.FromDateTime(dispatch.Clock.DateTime)!=proof.Day))
                 return false;
-            var text=proof.Retry==null?db.ChatVersions.Find(turn.MessageId,1)?.Text:null;
-            var query=new ChatQuery(proof.Choice,text??"",proof.Revision,proof.Retry,proof.Stream);
+            // 原输入不可改写。这里只读取当时确切的第一版，不借恢复读取当前替换结果。
+            var text=proof.Retry==null && proof.Rewrite==null?db.ChatVersions.Find(turn.MessageId,1)?.Text:null;
+            var query=new ChatQuery(proof.Choice,text??"",proof.Revision,proof.Retry,proof.Stream,proof.Rewrite);
             var rebuilt=Prepare(db,room,query,Billing.ReadSettings(db,true),turn.Id,p.ChargeId,
                 turn.Sequence,turn.Number-1,proof.Expires,proof.Estimate);
+            // 旧程序集的多行字面量可能来自 LF 检出。仅本地核验原摘要，绝不据此重新外发。
+            if(dispatch==null && rebuilt.Plan.Digest!=p.Digest && proof.Rewrite==null)
+                rebuilt=Prepare(db,room,query,Billing.ReadSettings(db,true),turn.Id,p.ChargeId,
+                    turn.Sequence,turn.Number-1,proof.Expires,proof.Estimate,true);
             var quote=rebuilt.Plan.Quote;
             return rebuilt.Plan.Digest==p.Digest && (plan==null || plan.Digest==p.Digest && plan.Quote==quote) &&
                 rebuilt.Scope==p.Scope && proof.Quote==CallPlan.Hash(quote) && proof.Send is {Length:64} &&
@@ -116,7 +121,7 @@ public sealed partial class PrivateChat
                 item.Cost==null || command.Cost!=item.Cost : command.Cost!=null))throw Changed();
         var stamp=new ChatProof(query.Choice,query.Revision,query.Retry,query.Stream,item.View.Expires,item.Day,
             CallPlan.Hash(quote),digest,CallPlan.Hash(new {command.Preview,item.Plan.Digest,command.OperationId}),
-            command.Cost==null?null:CallPlan.Hash(new {command.Cost,item.Plan.Digest,quote}),ChatEstimate.Utf8);
+            command.Cost==null?null:CallPlan.Hash(new {command.Cost,item.Plan.Digest,quote}),ChatEstimate.Utf8,query.Rewrite);
         var result=new ChatPermit(item.Plan.OperationId,command.OperationId,room.Id,room.BranchId,room.UserId,room.ActorId,
             command.MessageId,quote.Request.Id,quote.Request.Provider,quote.ProviderRevision,item.Plan.Owner.Selection,
             item.Scope,item.Plan.Digest,JsonSerializer.Serialize(stamp));

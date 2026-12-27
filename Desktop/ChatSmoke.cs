@@ -1,11 +1,46 @@
 using DreamFlow.Core;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Web.WebView2.Core;
 
 namespace DreamFlow;
 
 static class ChatSmoke
 {
-    public static async Task Run(Shell window,Func<string,string,Task> expect,Profile profile,bool restart,Func<Task> notify)
+    // 仅由隔离冒烟宿主使用。拦住下一次本机模拟传输，仍由原执行器生成、结算并持久化。
+    internal sealed class TrialTransport : ICompletions
+    {
+        TaskCompletionSource? next,afterFirst;
+        public TaskCompletionSource PauseAfterFirst()
+        {
+            var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if(Interlocked.CompareExchange(ref afterFirst,gate,null)!=null)throw new InvalidOperationException();
+            return gate;
+        }
+        public int Calls;
+        public TaskCompletionSource Pause()
+        {
+            var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if(Interlocked.CompareExchange(ref next,gate,null)!=null)throw new InvalidOperationException();
+            return gate;
+        }
+        public async IAsyncEnumerable<Completion> Read(CompletionRequest plan,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+        {
+            Interlocked.Increment(ref Calls);
+            if(Interlocked.Exchange(ref next,null) is {} gate)
+                await gate.Task.WaitAsync(TimeSpan.FromSeconds(15),token);
+            var pause=Interlocked.Exchange(ref afterFirst,null);
+            await foreach(var part in new MockCompletions().Read(plan,token))
+            {
+                yield return part;
+                if(pause==null)continue;
+                await pause.Task.WaitAsync(TimeSpan.FromSeconds(15),token);
+                pause=null;
+            }
+        }
+    }
+
+    public static async Task Run(Shell window,Func<string,string,Task> expect,Profile profile,bool restart,LocalServer server)
     {
         Task<string> Js(string script)=>window.Web.ExecuteScriptAsync(script);
         async Task Capture(string name)
@@ -14,6 +49,77 @@ static class ChatSmoke
             await Task.Delay(180);
             using var output=File.Open(prefix+".chat-"+name+".png",FileMode.CreateNew);
             await window.Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,output);
+        }
+        async Task Overlap(bool lost)
+        {
+            var transport=server.TrialTest??throw new InvalidOperationException();
+            var start=transport.Calls;
+            var label=lost?"lost":"normal";
+            var next=lost?"试聊草稿":"谢谢";
+            var reply=lost?"举手之劳":"明天的事";
+            await Js("tap('[data-trial-preview]')");
+            await expect("!!el('[data-trial-send]:enabled')","trial overlap preview "+label);
+            var gate=transport.Pause();
+            try
+            {
+                await Js("""
+                    window.overlap={posts:0,writes:0,reads:0,dialog:el('.character-trial:modal')}
+                    window.fetch=async(p,o)=>{
+                      const r=overlap, response=await trialFetch(p,o)
+                      if(!p.startsWith('/api/character-trial/') || !response.ok)return response
+                      const data=await response.clone().json()
+                      if(p.endsWith('/send')){ r.posts++;r.op=JSON.parse(o.body).preview }
+                      if(p.endsWith('/page')){
+                        const part=data.parts.at(-1)
+                        if(part?.operation===r.op && part.state==='waiting' && ++r.reads===2){
+                          r.before=data.version
+                          await new Promise(resolve=>r.release=resolve)
+                        }else if(r.saved===data.version && data.draft===r.next)r.reconciled=true
+                      }
+                      if(p.endsWith('/input')){
+                        r.writes++;r.saved=data;r.next=JSON.parse(o.body).text
+                        if(r.lost)throw new TypeError('fixture')
+                      }
+                      return response
+                    }
+                    """ + $"\noverlap.lost={lost.ToString().ToLowerInvariant()};tap('[data-trial-send]')");
+                await expect("!!overlap.release && !!el('[data-trial-input]:read-write') && !!el('[data-trial-part]:last-of-type')",
+                    "trial in-flight waiting snapshot and editable input "+label);
+                await Js($"typeWorld('[data-trial-input]','{next}')");
+                await expect("overlap.writes===1 && overlap.saved===overlap.before+1 && (!overlap.lost || overlap.reconciled) && !el('.character-trial footer small')",
+                    "trial next draft committed before releasing poll "+label);
+                await Capture("overlap-"+label+"-waiting");
+                gate.SetResult();
+                var op=Guid.Parse((await Js("overlap.op")).Trim('"'));
+                using var db=new Store(profile.Database);
+                for(int i=0;!db.ModelCalls.Any(c=>c.OperationId==op && c.Stage=="finished");i++)
+                {
+                    if(i==100)throw new TimeoutException("trial completion");
+                    await Task.Delay(50);
+                }
+                await Js("overlap.release()");
+                await expect($$"""
+                    overlap.dialog===el('.character-trial:modal') && !!el('[data-trial-preview]:enabled') &&
+                    [...document.querySelectorAll('[data-trial-part]')].at(-1)?.innerText.includes('{{reply}}') &&
+                    el('[data-trial-input]').value==='{{next}}' && overlap.posts===1 && overlap.writes===1
+                    ""","trial same dialog completed with intact next draft "+label);
+                await Capture("overlap-"+label+"-done");
+                await Js("tap('[data-trial-preview]')");
+                await expect($"el('[data-trial-payload]')?.innerText.includes('{next}') && overlap.writes===1 && overlap.posts===1",
+                    "trial next preview uses confirmed version without rewriting "+label);
+                await Js("tap('.character-trial footer button:first-child')");
+                var total=lost?3:2;
+                if(transport.Calls!=start+1 || db.ModelCalls.Count()!=total ||
+                    db.Charges(false).Count(c=>c.State=="settled")!=total || db.Charges(true).Any() ||
+                    await Js("document.querySelectorAll('[data-trial-part]').length")!=total.ToString())
+                    throw new InvalidOperationException("trial overlap counts");
+                Console.WriteLine($"PASS trial overlap {label} one transport, one message and one settled mock charge");
+            }
+            finally
+            {
+                gate.TrySetResult();
+                await Js("window.fetch=trialFetch;window.overlap?.release?.();delete window.overlap");
+            }
         }
         async Task Helpers()
         {
@@ -43,7 +149,84 @@ static class ChatSmoke
                 await Js("tap('[data-save-look]')");
                 await expect("el('.hero img')?.naturalWidth>0 && !!el('[data-open-chat]')","chat image saved");
             }
-            await Js("tap('[data-open-chat]')");
+            if(art)
+            {
+                window.Size=new(720,480);
+                await Js("tap('[data-character-trial]')");
+                await expect("!!el('.character-trial:modal [data-trial-input]') && !el('.character-trial').innerText.includes('隐藏姓名')","character trial from prototype, no management name");
+                await Js("""
+                    const trialFetch=window.fetch
+                    let lostDraft=0,lostSend=0,trialPosts=0
+                    window.fetch=async(p,o)=>{
+                      const response=await trialFetch(p,o)
+                      if(p==='/api/character-trial/send')trialPosts++
+                      if(p==='/api/character-trial/input' && response.ok && ++lostDraft===1 ||
+                         p==='/api/character-trial/send' && response.ok && ++lostSend===1)
+                        throw new TypeError('fixture')
+                      return response
+                    }
+                    typeWorld('[data-trial-input]','试聊的雨')
+                    """);
+                await expect("!!el('[data-trial-preview]:enabled')","trial input enables preview");
+                await Js("tap('[data-trial-preview]')");
+                await expect("el('[data-trial-payload]')?.innerText.includes('试聊的雨') && !el('[data-trial-payload]').innerText.includes('私人资料')","trial preview isolated at 720");
+                await expect("lostDraft===1","trial lost input response reconciled with one write");
+                await Capture("trial-preview");
+                // 测试库在业务保存索引后拒绝任务预留。清除故障前先核对无流水、无重发。
+                using(var db=new Store(profile.Database))
+                {
+                    db.Database.ExecuteSqlRaw("CREATE TRIGGER RefuseTrial BEFORE INSERT ON ModelCalls BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+                    try
+                    {
+                        await Js("tap('[data-trial-send]')");
+                        await expect("!!el('[data-trial-check]:enabled')","trial reservation fault requires read-only check");
+                        await Js("tap('[data-trial-check]')");
+                        await expect("el('[data-trial-input]')?.value==='试聊的雨' && el('.character-trial').innerText.includes('已回滚') && trialPosts===1",
+                            "trial rollback restores original draft and leaves send manual");
+                        if(db.ModelCalls.Any() || db.Charges(false).Any() || db.Charges(true).Any())throw new InvalidOperationException();
+                        Console.WriteLine("PASS rejected trial has no model call or reservation");
+                        await Capture("trial-rollback");
+                    }
+                    finally {db.Database.ExecuteSqlRaw("DROP TRIGGER RefuseTrial");}
+                }
+                await Js("tap('[data-trial-preview]')");
+                await expect("!!el('[data-trial-send]:enabled')","trial can preview again after confirmed rollback");
+                await Js("tap('[data-trial-send]');tap('[data-trial-send]')");
+                await expect("lostSend===1 && !!el('[data-trial-check]:enabled')","trial lost accepted send remains uncertain");
+                await Js("tap('[data-trial-check]')");
+                await expect("el('[data-trial-part]')?.innerText.includes('屋檐') && !!el('[data-trial-preview]')","trial one local answer");
+                await expect("trialPosts===2 && lostDraft===1 && document.querySelectorAll('[data-trial-part]').length===1",
+                    "trial reconciliation no duplicate POST, message or draft");
+                using(var db=new Store(profile.Database))
+                    if(db.ModelCalls.Count()!=1 || db.Charges(false).Count()!=1 || db.Charges(true).Any())throw new InvalidOperationException();
+                await Js("window.fetch=trialFetch;typeWorld('[data-trial-input]','明天')");
+                await Overlap(false);
+                await Overlap(true);
+                await Js("tap('[data-trial-online]')");
+                await expect("!!el('.character-trial select') && !el('[data-trial-input]').value && !el('[data-trial-part]')","trial separate empty online mode");
+                await Js("tap('[data-trial-demo]')");
+                await expect("el('[data-trial-input]')?.value==='试聊草稿'","trial per-mode draft");
+                await Js("tap('[data-trial-close]')");
+                await expect("!el('.character-trial:modal')","trial closes after input recovery");
+                var index=Directory.EnumerateFiles(Path.Combine(profile.Root,"Temp"),"character-*.json").Single(f=>!f.EndsWith("locked.json"));
+                using(File.Open(index,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
+                {
+                    await Js("tap('[data-character-trial]')");
+                    await expect("!!el('[data-trial-check]') && el('.character-trial').innerText.includes('解除文件占用') && !el('[data-trial-input]')",
+                        "busy trial explains recovery without offering blank overwrite");
+                    await Capture("trial-busy");
+                }
+                await Js("tap('[data-trial-check]')");
+                await expect("el('[data-trial-input]')?.value==='试聊草稿' && el('[data-trial-part]')?.innerText.includes('屋檐')",
+                    "unlock restores draft and completed response");
+                await window.ChatTray();
+                await Task.Delay(500);
+                await expect("el('.character-trial:modal [data-trial-input]')?.value==='试聊草稿' && !!el('[data-trial-part]') && !!el('[data-trial-formal]:enabled')","tray retains character trial");
+                await Capture("trial");
+                await Js("tap('[data-trial-formal]')");
+                window.Size=new(1366,768);
+            }
+            else await Js("tap('[data-open-chat]')");
             await expect("!!el('.startChat[open] [data-chat-label]')","chat choose visible identity");
             if(art)
             {
@@ -62,7 +245,10 @@ static class ChatSmoke
         await Helpers();
         if(restart)
         {
+            if(Directory.EnumerateFiles(Path.Combine(profile.Root,"Temp"),"character-*").Any())throw new InvalidOperationException();
+            Console.WriteLine("PASS full exit removed character trial");
             await expect("titleChat()==='清霜' && input()?.value==='草稿甲' && messages()===9 && el('.transcript').innerText.includes('三钱一包') && el('[data-shortcut]').innerText.startsWith('Enter')","chat cold restart, target, messages and shortcut");
+            await expect("!!el('.chat-scroll.immersive.left') && !!el('.threads [aria-label=已置顶]') && !!el('.threads [aria-label=免打扰]')","chat layout, pin and silent mode cold restart");
             await Js("selectChat('阿舟')");
             await expect("input()?.value==='草稿乙' && messages()===2","chat second draft survives restart");
             var core=window.Web.CoreWebView2;
@@ -106,7 +292,7 @@ static class ChatSmoke
             await Js("window.fetch=originalFetch");
             retryClock.Start();
             drop=deny=true;
-            await notify();
+            await server.NotifyChat();
             await expect("el('.shell').dataset.connection==='reconnecting' && !el('[data-ready]')","chat poll broken, reconnecting");
             // 等实际第四次拒绝，避免把隐藏窗口计时器的调度误差当作终态。窗口保留全程超时保护。
             await fourthDenial.Task;
@@ -151,7 +337,7 @@ static class ChatSmoke
             await Js("selectChat('阿舟')");
             await expect("releases.length===2 && snapshots[1].room.label==='阿舟' && snapshots[1].items.length===6","chat suspend A response after A B A");
             AddLines(7,94);
-            for(int i=0;i<5;i++)await notify();
+            for(int i=0;i<5;i++)await server.NotifyChat();
             await Js("releases[1]()");
             await expect("messages()===40 && !!el('[data-older]') && el('.chat-scroll').scrollWidth<=el('.chat-scroll').clientWidth+1","chat long message and final page");
             await Js("window.fetch=originalFetch;releases[0]()");
@@ -170,14 +356,76 @@ static class ChatSmoke
                 if(mark.Anchor!=15 || mark.AlignEnd)throw new InvalidOperationException();
             }
             await expect("Math.abs(el('[data-sequence=\"15\"]').getBoundingClientRect().top-el('.chat-scroll').getBoundingClientRect().top)<2 && !!el('.jump')","chat earlier page restored");
+            await Js("tap('[data-older]')");
+            await expect("""
+                !!el('[data-sequence="3"]') && !!el('[data-sequence="15"]') && !el('[data-sequence="94"]')
+                ""","load first page while reading earlier history");
+            await Js("""tap('[data-sequence="3"] [data-message-tools]')""");
+            await expect("!!el('[data-delete-message]:enabled')","edit earlier page");
+            await Js("tap('[data-delete-message]')");
+            await expect("!!el('[data-revision-confirm]:enabled')","actual downstream impact on loaded pages");
+            await Js("tap('[data-revision-confirm]')");
+            await expect("""
+                !el('[data-sequence="3"]') && !!el('[data-sequence="15"]') && !!el('.jump') &&
+                Math.abs(el('[data-sequence="15"]').getBoundingClientRect().top-el('.chat-scroll').getBoundingClientRect().top)<2
+                ""","history changed, old page purged and visible anchor preserved");
             await Js("tap('.jump')");
             await expect("!!el('[data-sequence=\"94\"]') && !el('.jump')","chat jump to latest");
             AddLines(95,95);
-            await notify();
+            await server.NotifyChat();
             await expect("""
                 el('[data-sequence="95"]').getBoundingClientRect().bottom<=el('.chat-scroll').getBoundingClientRect().bottom+1 &&
                 el('.chat-scroll').scrollHeight-el('.chat-scroll').clientHeight-el('.chat-scroll').scrollTop<5
                 ""","chat new independent hub notification after reconnect and visible last line");
+            await Js("selectChat('清霜')");
+            await expect("messages()===9 && input()?.value==='草稿甲'","original chat after pagination");
+            window.Size=new(930,500);
+            await Js("""tap('[data-sequence="3"] [data-message-tools]')""");
+            await expect("!!el('[data-delete-message]:enabled') && !el('[data-regenerate]')","user message never has regeneration");
+            await Js("tap('[data-delete-message]')");
+            await expect("!!el('[data-revision-confirm]:enabled')","deletion impact");
+            await Js("tap('[data-revision-confirm]')");
+            await expect("""
+                messages()===8 && !el('[data-sequence="3"]') && !!el('[data-sequence="4"]') && input().value==='草稿甲'
+                ""","delete middle input keeps following messages and draft");
+            await Js("tap('[data-chat-settings]')");
+            await expect("!!el('[data-retired]')","retired records control");
+            await Js("tap('[data-retired]')");
+            await expect("el('.retired')?.innerText.includes('今天的雨')","read-only retired history");
+            await Capture("retired");
+            await Js("tap('[aria-label=关闭会话设置]');tap('[data-mode]')");
+            await expect("el('[data-chat-model]')?.options.length===3 && input()?.value==='在线下一条'","online draft independent after deletion");
+            await Js("tap('[data-request]');const livePicker=el('[data-chat-model]');livePicker.selectedIndex=2;livePicker.dispatchEvent(new Event('change'));tap('[data-use-model]')");
+            await expect("el('[data-request]')?.innerText.includes('counter') && !!el('[data-estimate]')","reuse current provider grant, fresh quote");
+            await Js("""
+                tap('[data-request-close]');tap('[data-sequence="9"] [data-message-tools]')
+                """);
+            await expect("!!el('[data-regenerate]:enabled')","online regenerate available after authorized input");
+            await Js("tap('[data-regenerate]')");
+            await expect("""
+                !!el('.request-sheet:modal [data-chat-preview]') && el('[data-chat-preview]').innerText.includes('这药怎么卖') &&
+                !/一包|在线下一条|草稿甲/.test(el('[data-chat-preview]').innerText)
+                ""","regeneration previews only original input without previous reply or drafts");
+            var payload=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+                await Js("JSON.parse(el('[data-chat-preview] pre').innerText)"));
+            await Js("tap('[data-request-close]');tap('[data-send-chat]')");
+            await expect("!!el('[data-confirm-cost]') && input()?.value==='在线下一条'","online regeneration preserves draft during separate fee review");
+            File.WriteAllText(Path.Combine(profile.Root,"Temp","allow-regeneration"),"fixture");
+            await Js("tap('[data-confirm-cost]');tap('[data-confirm-cost]')");
+            await expect("!!el('[data-compare]') && messages()===8 && input()?.value==='在线下一条'","online candidate remains unadopted");
+            var post=System.Text.Json.JsonSerializer.Deserialize<System.Text.Json.JsonElement>(
+                File.ReadAllText(Path.Combine(profile.Root,"Temp","regeneration-post.json")));
+            if(!System.Text.Json.JsonElement.DeepEquals(payload,post.GetProperty("body")))throw new InvalidOperationException();
+            Console.WriteLine("PASS exact regeneration POST");
+            window.Size=new(720,480);
+            await Js("tap('[data-compare]')");
+            await expect("el('[data-alternative]')?.innerText.includes('一包三钱') && !!el('[data-discard]:enabled')","online comparison at minimum");
+            await Capture("paid-candidate");
+            await Js("tap('[data-discard]')");
+            await expect("!el('[data-compare]') && !el('[data-chat-partial]') && el('.transcript').innerText.includes('三钱一包')","discard paid candidate, retain original");
+            using var paid=new Store(profile.Database);
+            if(paid.Charges(true).Count(c=>c.State=="settled")!=2)throw new InvalidOperationException();
+            Console.WriteLine("PASS exactly two settled online charges including discarded regeneration");
             return;
         }
         await Js("tap('nav button:nth-child(2)')");
@@ -225,6 +473,144 @@ static class ChatSmoke
         window.Size=new(1366,768);
         await Js("tap('[data-chat-retry]')");
         await expect("messages()===4 && !el('[data-chat-state]')","chat retry original input only");
+        window.Size=new(720,480);
+        await Js("""tap('[data-sequence="2"] [data-message-tools]')""");
+        await expect("!!el('[data-regenerate]:enabled')","message controls on existing response");
+        var simulation=server.TrialTest??throw new InvalidOperationException();
+        int calls=simulation.Calls,charges,onlineCharges,tasks;
+        using(var before=new Store(profile.Database))
+        {
+            charges=before.Charges(false).Count();
+            onlineCharges=before.Charges(true).Count();
+            tasks=before.ModelCalls.Count();
+        }
+        const string alternative="（轻轻点头）我听到了。让我再想一想。";
+        var digest=Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(alternative)));
+        string CandidateStatus()
+        {
+            using var state=new Store(profile.Database);
+            var regen=state.ChatRegenerations.SingleOrDefault();
+            var turn=regen==null?null:state.ChatTurns.Find(regen.TurnId);
+            var call=turn?.TaskId is Guid task?state.ModelCalls.Find(task):null;
+            using var receipt=System.Text.Json.JsonDocument.Parse(call?.Receipt??"{}");
+            var root=receipt.RootElement;
+            bool complete=root.TryGetProperty("BodyHash",out var hash) && hash.GetString()==digest;
+            return $"request={turn!=null} stage={call?.Stage} result={call?.ResultState} full={complete} "+
+                $"saved={(root.TryGetProperty("SavedChars",out var saved)?saved.ToString():"-")} "+
+                $"charge={(call==null?"-":state.Charges(false).Find(call.ChargeId)?.State)} "+
+                $"messages={state.ChatMessages.Count()} calls={simulation.Calls-calls} "+
+                $"history={(turn==null?null:state.ChatThreads.Find(turn.ConversationId)?.History)} "+
+                $"versions={(regen==null?0:state.ChatVersions.Count(v=>v.MessageId==regen.MessageId))} "+
+                $"tasksDelta={state.ModelCalls.Count()-tasks} chargesDelta={state.Charges(false).Count()-charges} "+
+                $"onlineDelta={state.Charges(true).Count()-onlineCharges}";
+        }
+        void VerifyCandidate(bool adopted)
+        {
+            using var state=new Store(profile.Database);
+            var regen=state.ChatRegenerations.Single();
+            var turn=state.ChatTurns.Find(regen.TurnId)!;
+            var call=state.ModelCalls.Find(turn.TaskId)!;
+            using var receipt=System.Text.Json.JsonDocument.Parse(call.Receipt!);
+            if(simulation.Calls!=calls+1 || state.ModelCalls.Count()!=tasks+1 || state.Charges(false).Count()!=charges+1 ||
+                state.Charges(true).Count()!=onlineCharges || state.Charges(false).Find(call.ChargeId)?.State!="settled" ||
+                call.Stage!="finished" || call.ResultState!=(adopted?"applied":"candidate") ||
+                receipt.RootElement.GetProperty("BodyHash").GetString()!=digest ||
+                state.ChatMessages.Count(m=>m.ConversationId==turn.ConversationId)!=4 ||
+                state.ChatThreads.Find(turn.ConversationId)!.History!=(adopted?1:0) ||
+                state.ChatVersions.Count(v=>v.MessageId==regen.MessageId)!=(adopted?2:1))
+                throw new InvalidOperationException(CandidateStatus());
+            Console.WriteLine("journal-verified "+CandidateStatus());
+            Console.WriteLine("PASS regeneration full receipt and one settlement "+(adopted?"after adoption":"before adoption"));
+        }
+        // 只观察隔离页面。脚本动作必须显式成功，不能把 WebView 返回的 null 当成已点击。
+        async Task ActionOnce(string action)
+        {
+            var value=await Js("(()=>{try{"+action+";return true}catch(e){return {error:e.name}}})()");
+            if(value!="true")
+            {
+                Console.Error.WriteLine("candidate action "+value);
+                throw new InvalidOperationException("candidate action");
+            }
+        }
+        async Task FailureEvidence()
+        {
+            try {Console.Error.WriteLine("FAIL candidate "+await Js("window.regenProbe?.snapshot()"));}
+            catch(Exception e){Console.Error.WriteLine("snapshot "+e.GetType().Name);}
+            try {Console.Error.WriteLine(CandidateStatus());}
+            catch(Exception e){Console.Error.WriteLine("status "+e.GetType().Name);}
+            try
+            {
+                var prefix=Environment.GetEnvironmentVariable("DREAMFLOW_PREVIEW")??Path.Combine(profile.Root,"Temp","smoke");
+                using var output=File.Open(prefix+".comparison.failure.png",FileMode.CreateNew);
+                await window.Web.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,output);
+            }
+            catch(Exception e){Console.Error.WriteLine("capture "+e.GetType().Name);}
+        }
+        var pause=simulation.PauseAfterFirst();
+        try
+        {
+            using var script=new StreamReader(typeof(ChatSmoke).Assembly.GetManifestResourceStream("DreamFlow.RegenerationProbe.js")!);
+            if(await Js(script.ReadToEnd())!="true")throw new InvalidOperationException("regeneration probe installation");
+            await ActionOnce("tap('[data-regenerate]')");
+            await SmokeCheck.Expect(window.Web,"journal-start","regeneration first frame through live page",
+                """read:regenProbe.read,original:messages()===4,partial:el('[data-chat-partial]')?.innerText==='（轻轻'""",
+                CandidateStatus,details:"regenProbe.snapshot()");
+            // 发起第二次 GET 后立即放行，保留查询与后续帧的交错。
+            await ActionOnce("regenProbe.query()");
+            pause.SetResult();
+            await SmokeCheck.Expect(window.Web,"journal-candidate","candidate leaves current response in place",
+                """
+                refreshed:regenProbe.refreshed,returned:regenProbe.candidate,compare:!!el('[data-compare]'),
+                four:messages()===4,original:el('.transcript').innerText.includes('方才'),
+                full:el('[data-chat-partial]')?.innerText==='（轻轻点头）我听到了。让我再想一想。'
+                """,CandidateStatus,details:"regenProbe.snapshot()");
+            await ActionOnce("regenProbe.stopPages()");
+            VerifyCandidate(false);
+            await ActionOnce("regenProbe.compare()");
+            await SmokeCheck.Expect(window.Web,"journal-compare","candidate comparison usable at 720",
+                """
+                clicked:details.clicks===1,dialog:!!el('dialog[aria-label="消息与版本"][open]'),
+                sent:details.started===1,returned:details.returned===1,target:details.matched && details.pageMatches,
+                current:details.version,idle:!details.busy,unlocked:details.locked===false,
+                present:!!el('[data-adopt]'),enabled:!!el('[data-adopt]:enabled'),
+                text:el('[data-alternative]')?.innerText.includes('轻轻')===true,
+                full:el('[data-alternative]')?.innerText==='（轻轻点头）我听到了。让我再想一想。',
+                bottom:!!details.box && details.box[3]<innerHeight,
+                bounds:!!details.box && details.box[0]>=0 && details.box[1]>=0 && details.box[2]<=innerWidth
+                """,CandidateStatus,details:"regenProbe.snapshot()");
+            await ActionOnce("regenProbe.stopVersions()");
+            await Capture("candidate");
+            await ActionOnce("tap('[data-adopt]')");
+            await expect("!!el('[data-impact]') && !!el('[data-revision-confirm]')","grouped impact before adoption");
+            await Capture("impact");
+            await ActionOnce("tap('[aria-label=关闭版本]');tap('[data-compare]')");
+            await expect("!!el('[data-adopt]:enabled') && !el('[data-impact]') && messages()===4","cancel impact preserves original and candidate");
+            await ActionOnce("tap('[data-adopt]')");
+            await expect("!!el('[data-revision-confirm]:enabled')","impact recomputed");
+            await ActionOnce("tap('[data-revision-confirm]');tap('[data-revision-confirm]')");
+            await expect("messages()===4 && !el('[data-compare]') && el('.transcript').innerText.includes('轻轻') && !el('.transcript').innerText.includes('方才')","adopt once at same sequence");
+            VerifyCandidate(true);
+            await ActionOnce("""tap('[data-sequence="2"] [data-message-tools]')""");
+            await expect("el('dialog[aria-label=消息与版本]')?.innerText.includes('方才') && el('dialog[aria-label=消息与版本]')?.innerText.includes('第 2 版')","read authorized original");
+            await ActionOnce("if(regenProbe.errors.length)throw Error()");
+        }
+        catch(Exception e)
+        {
+            Console.Error.WriteLine("comparison step "+e.GetType().Name);
+            await FailureEvidence();
+            throw;
+        }
+        finally
+        {
+            pause.TrySetResult();
+            await ActionOnce("window.regenProbe?.dispose()");
+        }
+        await Js("tap('[aria-label=关闭版本]');tap('[data-chat-settings]')");
+        await expect("!!el('[data-pin]')","chat display control");
+        await Js("tap('[data-align-left]');tap('[data-immersive]');tap('[data-pin]');tap('[data-mute]');tap('[data-apply-display]')");
+        await expect("!!el('.chat-scroll.immersive.left .action') && getComputedStyle(el('.speech.mine')).flexDirection==='row' && !!el('.threads [aria-label=已置顶]')","immersive action, left layout, pin applied");
+        await Capture("immersive");
+        window.Size=new(1366,768);
         await Js("writeChat('草稿甲');tap('.new-chat')");
         await expect("!!el('[data-return]') || !!el('[data-create-person]')","chat return to gallery");
         await Js("el('[data-return]')?.click()");
@@ -240,6 +626,7 @@ static class ChatSmoke
         await Js("writeChat('明天还要出门吗？')");
         await Js("tap('[data-send-chat]')");
         await expect("messages()===7 && !el('[data-chat-state]') && el('.transcript').innerText.includes('还没定下来')","chat interrupt and commit latest");
+        await expect("!!el('[data-unread]')","off-screen reply is unread");
         await Js("selectChat('阿舟')");
         await expect("messages()===2 && input()?.value==='草稿乙' && !el('[data-portrait]')","chat switch isolated reply and draft");
         await Js("selectChat('清霜')");

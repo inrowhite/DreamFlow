@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat, CharacterTrial }
 
 public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control);
 public record ProfileScope(Guid WorldId,Guid BranchId,Guid InstanceId,Guid[] Viewers);
@@ -31,14 +31,16 @@ internal sealed class CallPlan
     public Quote Quote { get; }
     public string Digest { get; }
     internal CreationContract? Creation { get; }
+    internal TrialContract? Trial { get; }
 
-    internal CallPlan(Guid operationId,CallOwner owner,CompletionRequest request,Quote quote,CreationContract? creation=null)
+    internal CallPlan(Guid operationId,CallOwner owner,CompletionRequest request,Quote quote,CreationContract? creation=null,TrialContract? trial=null)
     {
         OperationId=operationId;
         Owner=owner;
         Request=request;
         Quote=quote;
         Creation=creation;
+        Trial=trial;
         Digest=Fingerprint();
     }
 
@@ -50,13 +52,19 @@ internal sealed class CallPlan
         // 不共享可变的消息、参与者或片段数组。
         var copy=new CallPlan(OperationId,JsonSerializer.Deserialize<CallOwner>(JsonSerializer.SerializeToUtf8Bytes(Owner))!,
             Request with {Messages=[..Request.Messages]},Quote,
-            Creation==null?null:JsonSerializer.Deserialize<CreationContract>(JsonSerializer.SerializeToUtf8Bytes(Creation)));
+            Creation==null?null:JsonSerializer.Deserialize<CreationContract>(JsonSerializer.SerializeToUtf8Bytes(Creation)),
+            Trial==null?null:JsonSerializer.Deserialize<TrialContract>(JsonSerializer.SerializeToUtf8Bytes(Trial)));
         if (copy.Digest!=Digest) throw new CatalogError("预览内容已变化，请重新核对。");
         return copy;
     }
 
     internal void Verify(Store db,bool online,Billing? ledger=null)
     {
+        if(Owner.Purpose==CallPurpose.CharacterTrial)
+        {
+            CharacterTrials.Verify(db,this,online,ledger);
+            return;
+        }
         if(Owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat)
         {
             PrivateChat.Verify(db,this,online,ledger);
@@ -111,6 +119,9 @@ internal sealed class CallPlan
         var r=quote.Request;
         if (book.Revision!=owner.AgentRevision || !book.Items.Any(a=>a.Id==owner.AgentId) ||
             r.Provider!=Guid.Empty && db.Providers.Find(r.Provider)?.Revision!=quote.ProviderRevision) return false;
+        if(owner.Purpose==CallPurpose.CharacterTrial)
+            return owner.ObjectId is Guid card && owner.ObjectRevision is Guid revision &&
+                CharacterTrials.Eligible(db,new(card,revision,r.Provider!=Guid.Empty));
         if (owner.Source is not { } source) return true;
         try { return Hash(ProfileContext.Resolve(db,source.Scope,r.Provider).Source)==Hash(source); }
         catch (CatalogError) { return false; }

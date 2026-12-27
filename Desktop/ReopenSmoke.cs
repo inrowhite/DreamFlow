@@ -41,20 +41,43 @@ static class ReopenSmoke
 
     public static async Task Visible(Shell window, Profile profile)
     {
-        await window.Web.ExecuteScriptAsync("""
-            window.activationCheck = { reload: window.reloadWorkspace, text: area.value, calls: 0 };
-            window.reloadWorkspace = () => { activationCheck.calls++; activationCheck.reload() }
+        var web=window.Web;
+        int activations=window.VisibleActivations;
+        string Host()=>$"pid={Environment.ProcessId} visible={window.Visible} active={Form.ActiveForm==window} state={window.WindowState} ready={window.Ready} sameView={web==window.Web} visiblePath={window.VisibleActivations-activations}";
+        Console.WriteLine("S-02 before "+Host());
+        if(!window.Visible || window.WindowState==FormWindowState.Minimized)throw new InvalidOperationException("S-02 precondition");
+        var before=await web.ExecuteScriptAsync("""
+            (()=>{
+              const shell=document.querySelector('.shell')
+              window.activationCheck={reload:window.reloadWorkspace,text:area.value,calls:0,changes:0}
+              activationCheck.observer=new MutationObserver(()=>activationCheck.changes++)
+              activationCheck.observer.observe(shell,{attributes:true,attributeFilter:['data-connection']})
+              window.reloadWorkspace=()=>{activationCheck.calls++;activationCheck.reload()}
+              return {length:area.value.length,connected:shell.dataset.connection,same:area===document.querySelector('aside textarea')}
+            })()
             """);
+        Console.WriteLine("S-02 baseline "+before);
         try
         {
             await Launch(profile);
-            if (await window.Web.ExecuteScriptAsync("activationCheck.calls===0 && area.value===activationCheck.text") != "true")
-                throw new InvalidOperationException();
-            Console.WriteLine("PASS second launch preserves unsaved input without reloading a visible window");
+            Console.WriteLine("S-02 after "+Host()+" "+await window.Web.ExecuteScriptAsync("""
+                ({reloads:activationCheck.calls,changes:activationCheck.changes,before:activationCheck.text.length,
+                  after:area.value.length,equal:area.value===activationCheck.text,attached:area.isConnected,
+                  same:area===document.querySelector('aside textarea'),connection:document.querySelector('.shell')?.dataset.connection,
+                  failed:document.querySelectorAll('footer button')[1]?.innerText.includes('失败')})
+                """));
+            if(window.Web!=web || !window.Visible || window.WindowState==FormWindowState.Minimized ||
+               window.VisibleActivations!=activations+1)throw new InvalidOperationException("S-02 activation path");
+            await SmokeCheck.Expect(web,"S-02","second launch preserves unsaved input without reloading a visible window","""
+                zeroReload:activationCheck.calls===0,exact:area.value===activationCheck.text,
+                attached:area.isConnected,same:area===document.querySelector('aside textarea'),
+                connection:!!document.querySelector('[data-ready]'),
+                retry:!!document.querySelectorAll('footer button')[1]?.innerText.includes('失败')
+                """,Host,1);
         }
         finally
         {
-            await window.Web.ExecuteScriptAsync("window.reloadWorkspace = activationCheck.reload; delete window.activationCheck");
+            await window.Web.ExecuteScriptAsync("activationCheck.observer.disconnect();window.reloadWorkspace = activationCheck.reload; delete window.activationCheck");
         }
     }
 

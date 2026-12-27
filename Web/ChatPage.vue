@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import {computed,nextTick,onBeforeUnmount,onMounted,ref,watch} from 'vue'
-import {ArrowDown,ChevronUp,Feather,MessagesSquare,PanelLeft,PanelRight,Plus,Search,SendHorizontal,Square,UserRound,X,NotebookPen} from '@lucide/vue'
+import {BellOff,Pin,SlidersHorizontal,ArrowDown,ChevronUp,Feather,MessagesSquare,PanelLeft,PanelRight,Plus,Search,SendHorizontal,Square,UserRound,X,NotebookPen} from '@lucide/vue'
 import {api,changes,connect,connected,connection} from './service'
-import {combine,sendKey,visibleRooms,type Line,type Room,type Page,type Progress,type Usage} from './chat'
+import {combine,sendKey,visibleRooms,performanceParts,type Display,type Line,type Room,type Page,type Progress,type Usage} from './chat'
 import {flushDrafts,journal,remember,savedPosition,restoreDraft,save,session} from './chatDrafts'
 import {cancelCost,checkSend,pendingCopy,submit} from './chatSend'
 import ChatRequest from './ChatRequest.vue'
+import ChatRevisions from './ChatRevisions.vue'
 import ZoomImage from './ZoomImage.vue'
 import './chat.css'
 
 const props=defineProps<{target:string}>()
 const emit=defineEmits<{people:[];notes:[];settings:[];mode:[online:boolean]}>()
 const online=ref(false),previewId=ref<string>(),retry=ref<Progress>(),usage=ref<Usage>()
+const revisions=ref<InstanceType<typeof ChatRevisions>>()
 const request=ref<InstanceType<typeof ChatRequest>>()
 watch(online,value=>emit('mode',value))
 const modeByRoom=new Set<string>()
@@ -41,6 +43,45 @@ const draft=ref<ReturnType<typeof restoreDraft>>(), query=ref(''), search=ref<HT
 const shown=computed(()=>visibleRooms(rooms.value,query.value))
 const box=ref<HTMLDivElement>(),editor=ref<HTMLTextAreaElement>(),root=ref<HTMLDivElement>()
 const older=ref(false),newer=ref(false),pinned=ref(true),working=ref(false),ready=ref(false),notice=ref(''),enter=ref(false)
+const settings=ref<HTMLDialogElement>(),display=ref<Display>(),saving=ref(false),previous=ref<Line[]>(),moreRetired=ref(false)
+const settingsError=ref('')
+function configure(){
+  if(!room.value)return
+  display.value={...room.value.display}
+  previous.value=undefined
+  settingsError.value=''
+  settings.value?.showModal()
+}
+async function retired(){
+  if(!room.value || saving.value)return
+  saving.value=true
+  const seq=ticket
+  try{
+    const before=previous.value?.at(-1)?.sequence
+    const items:Line[]=await api('chat/'+room.value.id+'/retired'+(before?'?before='+before:''))
+    if(seq===ticket){previous.value=[...previous.value??[],...items];moreRetired.value=items.length===20}
+  }catch{if(seq===ticket)settingsError.value='暂时无法读取已停用记录。'}
+  finally{saving.value=false}
+}
+async function applyDisplay(){
+  if(!room.value || !display.value || saving.value)return
+  const r=room.value,seq=ticket
+  saving.value=true
+  try{
+    await api('chat/display',{conversationId:r.id,display:display.value})
+    if(seq!==ticket)return
+    settings.value?.close()
+    const node=box.value,stick=pinned.value
+    const first=node && [...node.querySelectorAll<HTMLElement>('[data-sequence]')].find(m=>m.getBoundingClientRect().bottom>node.getBoundingClientRect().top)
+    const offset=first?.getBoundingClientRect().top??0
+    room.value.display=display.value
+    await nextTick()
+    if(stick)bottom()
+    else if(node && first)node.scrollTop+=first.getBoundingClientRect().top-offset
+    void refresh()
+  }catch{if(seq===ticket)settingsError.value='会话设置未确认，请重试。'}
+  finally{saving.value=false}
+}
 const list=ref(false),portrait=ref(false),hide=ref(false),stopping=ref(false)
 const waiting=computed(()=>progress.value?.state==='waiting')
 const storage={save,journal}
@@ -70,12 +111,26 @@ const date=(value:string)=>new Date(value).toLocaleDateString('zh-CN',{month:'nu
 const stamp=(value:string)=>new Date(value).toDateString()===new Date().toDateString()?time(value):date(value)
 const separated=(i:number)=>!i || new Date(lines.value[i].time).getTime()-new Date(lines.value[i-1].time).getTime()>300000 ||
   date(lines.value[i].time)!==date(lines.value[i-1].time)
+let reading=false
+async function markRead(){
+  const r=room.value
+  if(!r?.unread || !pinned.value || newer.value || !connected.value || reading || !alive ||
+    document.hidden || list.value || lines.value.at(-1)?.sequence!==r.visibleLast)return
+  reading=true
+  try{
+    await api('chat/read',{conversationId:r.id,sequence:r.visibleLast})
+    if(room.value===r)r.unread=0
+    void refresh()
+  }catch{ /* 下次进入或同步时再确认 */ }
+  finally{reading=false}
+}
 function position(){
   const node=box.value,r=room.value
   if(!node || !r || settling || !lines.value.length)return
   const top=node.getBoundingClientRect().top
   const first=[...node.querySelectorAll<HTMLElement>('[data-sequence]')].find(m=>m.getBoundingClientRect().bottom>top)
   const atEnd=!newer.value && node.scrollHeight-node.scrollTop-node.clientHeight<36
+  if(atEnd)void markRead()
   void remember(r.id,Number(first?.dataset.sequence??0),atEnd)
 }
 let observedWidth=0,observedHeight=0
@@ -167,7 +222,7 @@ async function choose(id:string,latest=false,reload=false){
     if(page.room.id!==id || page.input.conversationId!==id)throw new Error()
     room.value=page.room
     older.value=page.more
-    newer.value=!!mark && (page.items.at(-1)?.sequence??0)<page.room.last
+    newer.value=!!mark && (page.items.at(-1)?.sequence??0)<(page.room.visibleLast??page.room.last)
     pinned.value=!mark
     lines.value=page.items
     progress.value=connected.value?page.progress:null
@@ -185,6 +240,7 @@ async function choose(id:string,latest=false,reload=false){
     editor.value?.setSelectionRange(local.caret,local.caret)
     settling=false
     void remember(id,anchor??0,pinned.value)
+    void markRead()
   }catch{if(seq===ticket)issue.value='会话加载失败，请重试。'}
   finally{
     if(seq===ticket){
@@ -233,9 +289,9 @@ async function refresh(){
     usage.value=page.usage
     const updated=online.value?page.onlineInput:page.input
     if(!composing && draft.value && updated.revision>draft.value.revision)draft.value=restoreDraft(updated)
-    if(retry.value && retry.value.id!==page.progress?.id)retry.value=undefined
+    if(retry.value && (retry.value.rewrite?retry.value.rewrite.last!==page.room.last:retry.value.id!==page.progress?.id))retry.value=undefined
     issue.value=''
-    if(stick){await nextTick();if(seq===ticket && pinned.value)bottom()}
+    if(stick){await nextTick();if(seq===ticket && pinned.value){bottom();void markRead()}}
   }catch{if(seq===ticket){issue.value='暂时无法同步会话，请重试。';progress.value=null}}
   finally{
     if(loading===seq){
@@ -281,6 +337,12 @@ async function send(action?:Progress|'resend'|'confirm'|'withdraw'){
   await nextTick()
   if(seq===ticket)grow()
 }
+async function generate(intent:Progress){
+  if(!online.value){await send(intent);return}
+  retry.value=intent
+  await nextTick()
+  request.value?.open()
+}
 async function stop(){
   if(!room.value || !progress.value || stopping.value)return
   stopping.value=true
@@ -290,7 +352,7 @@ async function stop(){
   finally{stopping.value=false;void refresh()}
 }
 function key(e:KeyboardEvent){
-  if(sendKey(e,enter.value,composing)){e.preventDefault();void send()}
+  if(!retry.value?.rewrite && sendKey(e,enter.value,composing)){e.preventDefault();void send()}
 }
 async function shortcut(){
   try{enter.value=await api('chat/shortcut',!enter.value)}
@@ -308,6 +370,7 @@ function keys(e:KeyboardEvent){
 }
 watch(connected,value=>{if(value)void refresh();else progress.value=null})
 onMounted(()=>{
+  document.addEventListener('visibilitychange',markRead)
   changes.on('chat',refresh)
   window.addEventListener('keydown',keys,true)
   window.flushChat=async()=>{leave();return flushDrafts()}
@@ -321,6 +384,7 @@ onBeforeUnmount(()=>{
   ticket++
   window.flushChat=flushDrafts
   clearInterval(poll)
+  document.removeEventListener('visibilitychange',markRead)
   changes.off('chat',refresh)
   window.removeEventListener('keydown',keys,true)
 })
@@ -335,7 +399,8 @@ onBeforeUnmount(()=>{
       <div class="threads">
         <button v-for="item in shown" :key="item.id" :data-room="item.id" :aria-current="item.id===room?.id" @click="choose(item.id)">
           <span class="face"><img v-if="item.avatar" alt="" :src="'/api/images/'+item.avatar+'?small=true'"><UserRound v-else/></span>
-          <span class="summary"><span class="row"><b>{{item.label}}</b><time v-if="item.time">{{stamp(item.time)}}</time></span>
+          <span class="summary"><span class="row"><Pin v-if="item.display?.pinned" aria-label="已置顶"/><b>{{item.label}}</b><BellOff v-if="item.display?.muted" aria-label="免打扰"/>
+            <span v-if="item.unread" class="badge-count" :class="{muted:item.display?.muted}" data-unread>{{item.unread}}</span><time v-if="item.time">{{stamp(item.time)}}</time></span>
             <small>{{item.world}} · {{item.branch}} · {{short(item.id)}}</small>
             <span class="preview">{{item.archived?'已归档':item.recentMode==='online'?'在线':'模拟'}} · {{item.recent || '还没有消息'}}</span></span>
         </button>
@@ -348,10 +413,31 @@ onBeforeUnmount(()=>{
         <button class="compact" aria-label="会话列表" @click="list=true;portrait=false"><PanelLeft/></button>
         <div class="who"><h1 data-room-title>{{room.label}}</h1><small>{{room.world}} · {{room.branch}} · {{short(room.id)}}</small></div>
         <button class="demo-tag" :class="{live:online}" data-mode :disabled="pendingMode || !!draft.sending || !!draft.held || room.archived" @click="switchMode" title="切换本地模拟与在线私聊，两种模式的输入和历史不混用">{{online?'在线私聊':'本地模拟'}} ▾</button>
+        <button aria-label="会话设置" title="排列、表现形式与会话管理" data-chat-settings @click="configure"><SlidersHorizontal/></button>
         <button aria-label="随手记" title="随手记" @click="$emit('notes')"><NotebookPen/></button>
         <button aria-label="显示或隐藏人物" data-toggle-art title="人物与立绘" @click="toggleArt"><PanelRight/></button>
       </div>
-      <div class="chat-scroll" ref="box" tabindex="0" aria-label="私聊消息记录" @scroll="scrolled">
+      <dialog ref="settings" class="chat-sheet" aria-label="会话设置">
+        <header><h2>会话设置</h2><button aria-label="关闭会话设置" @click="settings?.close()"><X/></button></header>
+        <div class="sheet-body" v-if="display">
+          <div class="row switch-row"><span>消息排列</span>
+            <button :aria-pressed="!display.left" @click="display.left=false">左右气泡</button>
+            <button :aria-pressed="display.left" data-align-left @click="display.left=true">全部靠左</button></div>
+          <div class="row switch-row"><span>表现形式</span>
+            <button :aria-pressed="!display.immersive" @click="display.immersive=false">普通</button>
+            <button data-immersive :aria-pressed="display.immersive" @click="display.immersive=true">沉浸式</button></div>
+          <p>沉浸式会突出【场景】、（动作）和对白，保留原文和发言人。</p>
+          <label class="row switch-row"><input type="checkbox" data-pin v-model="display.pinned">置顶本会话</label>
+          <label class="row switch-row"><input type="checkbox" data-mute v-model="display.muted">免打扰 · 未读数静默显示，仍可主动发送</label>
+          <button v-if="!previous" data-retired :disabled="saving" @click="retired">查看已停用的消息</button>
+          <template v-else><h3>已停用 · 仅供回看</h3><p v-if="!previous.length">暂无已停用的消息。</p>
+            <div v-for="line in previous" :key="line.id" class="retired"><small>{{line.label}} · {{stamp(line.time)}} · 第 {{line.version}} 版</small><div>{{line.text}}</div><button v-if="line.version>1" @click="revisions?.open(line,true)">回看各版</button></div>
+            <button v-if="moreRetired" :disabled="saving" @click="retired">更早记录</button></template>
+          <p v-if="settingsError" role="alert">{{settingsError}}</p>
+        </div>
+        <footer><button @click="settings?.close()">取消</button><button class="primary" data-apply-display :disabled="saving || !connected" @click="applyDisplay">保存设置</button></footer>
+      </dialog>
+      <div class="chat-scroll" :class="{left:room.display?.left,immersive:room.display?.immersive}" ref="box" tabindex="0" aria-label="私聊消息记录" @scroll="scrolled">
         <div class="transcript">
           <button class="history" v-if="older" data-older :disabled="working" @click="pageBy(true)"><ChevronUp/>更早消息</button>
           <div v-else class="start-note"><span>{{online?'在线私聊 · 模拟记录不发送':'本地模拟 · 不调用在线服务'}}</span></div>
@@ -363,8 +449,9 @@ onBeforeUnmount(()=>{
             <div class="date" v-if="separated(i)">{{date(m.time)}}　{{time(m.time)}}</div>
             <div class="speech" :class="{mine:m.mine}">
               <span class="face"><img v-if="m.avatar" alt="" :src="'/api/images/'+m.avatar+'?small=true'"><UserRound v-else/></span>
-              <div><small>{{m.label}} · {{m.mode==='online'?'在线':'模拟'}} <time>{{time(m.time)}}</time></small>
-                <div class="bubble" data-chat-message>{{m.text}}</div></div>
+              <div><small>{{m.label}} · {{m.mode==='online'?'在线':'模拟'}} <time>{{time(m.time)}}</time>
+                <button class="message-tools" title="查看版本、重生成或删除" aria-label="消息与版本" data-message-tools :disabled="!connected" @click="revisions?.open(m)">{{m.version>1?'第 '+m.version+' 版 ':''}}•••</button></small>
+                <div class="bubble" data-chat-message><template v-if="room.display?.immersive"><span v-for="(part,j) in performanceParts(m.text)" :key="j" :class="part.kind">{{part.value}}</span></template><template v-else>{{m.text}}</template></div></div>
             </div>
           </div>
           <button v-if="newer" class="history" :disabled="working" @click="pageBy(false)">继续阅读<ArrowDown/></button>
@@ -376,7 +463,10 @@ onBeforeUnmount(()=>{
           </div>
         </div>
       </div>
+      <ChatRevisions ref="revisions" :room="room" :progress="progress" :online="online"
+        :locked="!connected || draft.busy || !!draft.sending || !!draft.held || stopping" @refresh="refresh" @generate="generate" @discard="stop"/>
       <div class="compose">
+        <button v-if="progress?.state==='candidate'" class="compare" data-compare @click="revisions?.open()">对比候选</button>
         <button v-if="!pinned || newer" class="jump" @click="newer?choose(room.id,true):bottom()"><ArrowDown/>回到最新消息</button>
         <div v-if="!connected" class="row warn" role="alert">
           <template v-if="connection==='disconnected'">连接已断开，重新连接后再发送。<button data-reconnect @click="connect">重新连接</button></template>
@@ -394,7 +484,7 @@ onBeforeUnmount(()=>{
         </div>
         <div class="copies" v-if="draft.held || draft.sending && !draft.busy || copies.length">
           <details v-if="draft.held || draft.sending && !draft.busy" class="copy">
-            <summary>{{draft.held?'未发送的原文，请核对后移除':draft.sending?.retry?'待核对的回复重试':'查看本次发送原文'}}</summary>
+            <summary>{{draft.held?'未发送的原文，请核对后移除':draft.sending?.rewrite?'待核对的重生成':draft.sending?.retry?'待核对的回复重试':'查看本次发送原文'}}</summary>
             <textarea v-if="draft.held || draft.sending?.text" aria-label="本次发送原文" readonly :value="draft.held || draft.sending?.text"></textarea>
             <button v-if="draft.held" @click="draft.held=undefined;journal(draft)">已核对，移除原文</button>
           </details>
@@ -419,7 +509,7 @@ onBeforeUnmount(()=>{
             <small>{{draft.sending?'下一条暂存本机':draft.dirty?'保存中':draft.text?'草稿已保存':'仅本机'}}{{draft.text.length>6000?' · '+draft.text.length+'/8000':''}}</small>
             <button v-if="waiting" class="halt" :disabled="stopping" data-chat-stop @click="stop"><Square/>停止</button>
             <button class="send" data-send-chat :disabled="!connected || draft.busy || !!draft.cost || !!draft.held || !draft.sending && (online?!previewId || draft.dirty:!draft.text.trim())" @click="send()">
-              <SendHorizontal/>{{draft.busy?'确认中…':draft.sending && !draft.cost?'核对发送':retry?'确认重试':waiting?'插话':'发送'}}</button>
+              <SendHorizontal/>{{draft.busy?'确认中…':draft.sending && !draft.cost?'核对发送':retry?.rewrite?'发送重生成':retry?'确认重试':waiting?'插话':'发送'}}</button>
           </div>
         </div>
       </div>

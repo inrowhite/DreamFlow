@@ -4,6 +4,7 @@ let lastView:{card:string;instance:string;panel:string;secret?:string;scroll:num
 </script>
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import CharacterTrial from './CharacterTrial.vue'
 import OpenChat from './OpenChat.vue'
 import CreationStudio from './CreationStudio.vue'
 import { ArrowLeft, Files, GitBranch, LockKeyhole, Sparkles, BookUser, ChevronRight, Layers, Pencil, Plus, Search, UserRound, UsersRound } from '@lucide/vue'
@@ -27,6 +28,7 @@ type Roster = { fragments:(Fragment & {sourceFragmentId?:string})[];disclosures:
 const props=defineProps<{ worlds:World[]; identity?:boolean; context?:string;contextBranch?:string; error:string; refresh:()=>Promise<void> }>()
 defineEmits<{worlds:[];chat:[id:string]}>()
 const data=ref<Roster>(), loading=ref(false), failure=ref(''), feedback=ref('')
+const openPrivate=ref<InstanceType<typeof OpenChat>>()
 const compact=ref(false), detail=ref<Level|''>(''), panel=ref('档案')
 function grouped<T>(rows:T[],key:(item:T)=>string|null|undefined){
   const all=new Map<string,T[]>()
@@ -421,7 +423,9 @@ async function save() {
                 <button class="primary" data-edit-card @click="openStudio(false,info)"><Pencil/>编辑设定</button>
               </div>
               <button v-else-if="focused && !target?.archived" class="outline" @click="start('instance',focused)"><Pencil/>编辑别名与备注</button>
-              <OpenChat v-if="!target?.archived && connected && !failure && !error && !loading"
+              <CharacterTrial v-if="!target?.archived && !failure && !error" :loading="loading"
+                :key="info.id" :card="card.id" :revision="info.id" :number="info.number" @formal="openPrivate?.begin()"/>
+              <OpenChat ref="openPrivate" v-if="!target?.archived && connected && !failure && !error && !loading"
                 :key="card.id+focusId" :card="card" :data="data" :worlds="worlds" :instance="focused"
                 :context="context" :branch="contextBranch" @open="$emit('chat',$event)"/>
               <Knowledge v-if="focused && target && connected && !failure && !error && !loading"

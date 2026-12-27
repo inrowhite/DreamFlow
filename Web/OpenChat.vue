@@ -55,6 +55,7 @@ async function begin(){
   }catch{issue.value='无法读取会话，请重试。'}
   finally{busy.value=false}
 }
+defineExpose({begin})
 watch(actor,()=>{label.value='';art.value=false})
 async function start(){
   if(blocked.value)return

@@ -119,11 +119,23 @@ public sealed class ModelCallExecutor : IDisposable
             catch (Exception) { /* 已有独立恢复记录。业务观察者出错不能中止发送或结算。 */ }
         }
 
+        // 人物试聊可能在临时记录清理后才收到首段或尾段。仍要接收用量，但不能重建正文。
+        bool expired=false;
+        bool TrialExpired()
+        {
+            if(expired)return true;
+            if(plan.Trial is not {} trial || Ledger.Clock<trial.RetainUntil)return false;
+            CallJournal.Remove(CallJournal.FileName(profile,id));
+            return expired=true;
+        }
+
         bool Save(string text)
         {
+            if(TrialExpired())return true;
             try
             {
                 CallJournal.Append(profile,id,text,saved);
+                if(TrialExpired())return true;
                 saved=text.Length;
                 return true;
             }
@@ -185,6 +197,13 @@ public sealed class ModelCallExecutor : IDisposable
             result=result[..saved];
             outcome="失败";
             notice=saved==0?"正文未能写入临时文件，请核对流水。":"正文未能完整写入，已保留先前保存的草稿，请核对流水。";
+        }
+        if(TrialExpired())
+        {
+            result="";
+            outcome="失败";
+            notice="临时试聊已到期，未保留正文。请按流水核对费用。";
+            saved=0;
         }
         var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result),writeFailed?saved:null);
         try

@@ -48,6 +48,9 @@ const keys=ref<string[]>([]),references=ref<string[]>([]),worldId=ref(''),blanks
 const output=ref<number>(),stream=ref(false)
 const preview=ref<Preview>(),cost=ref(false),jobs=ref<Job[]>([])
 const task=ref(''),history=ref(false),chosen=ref<string[]>([])
+// 草稿已写入并不代表页面已经拿到这一版的冲突比较。
+const resultsRevision=ref('')
+const comparing=computed(()=>dirty.value || resultsRevision.value!==entry.value?.revision)
 const active=computed(()=>jobs.value.find(j=>j.taskId===task.value && !j.dismissed))
 const opening=computed(()=>!!task.value && !active.value)
 const ready=computed(()=>active.value?selectedKeys(active.value):[])
@@ -176,7 +179,7 @@ watch(m,()=>{
   status.value=''
   invalidate()
   window.clearTimeout(timer)
-  timer=window.setTimeout(()=>{void flush().then(ok=>{if(ok)void refresh()})},320)
+  timer=window.setTimeout(()=>{void flush()},320)
 },{deep:true,flush:'sync'})
 
 // 串行暂存。网络往返期间的后续输入继续排队，旧响应只推进修订，不回填编辑器。
@@ -190,7 +193,7 @@ async function flush(force=false):Promise<boolean>{
           if(current!==entry.value)return
           current.revision=d.revision
           dirty.value=n!==changesNo
-          if(!dirty.value)acknowledge()
+          if(!dirty.value){acknowledge();void refresh()}
         }).finally(()=>writing=undefined)
       }
       await writing
@@ -201,10 +204,11 @@ async function flush(force=false):Promise<boolean>{
 async function refresh(){
   const d=entry.value
   if(!d || d.revision===empty || dirty.value)return
-  const n=++reading
+  const n=++reading,revision=d.revision
   try{
     const result:Job[]=await api('creation/'+d.id+'/results')
-    if(entry.value===d && n===reading && !dirty.value) {
+    if(entry.value===d && n===reading && !dirty.value && d.revision===revision) {
+      resultsRevision.value=revision
       jobs.value=result
       if(active.value)chosen.value=choices.value
       else if(result.some(j=>j.taskId===task.value && j.dismissed))show()
@@ -357,6 +361,7 @@ function start(){
   })
 }
 function decide(j:Job,picks:string[],dismiss=false){
+  if(!dismiss && j.purpose!=='Directions' && comparing.value)return
   void run(async d=>{
     const paths=j.purpose==='Directions'
     const next:Draft=await api('creation/decide',{id:d.id,revision:d.revision,resultId:j.resultId,keys:picks,dismiss,
@@ -511,7 +516,7 @@ onUnmounted(()=>{
             </button>
           </template>
           <p v-else-if="opening" role="status">请求已提交，正在读取本次结果…</p>
-          <CreationResult v-else-if="active" :undone="reverted[active.resultId]??[]" :key="active.taskId" :job="active" v-model="chosen" :dirty="dirty"
+          <CreationResult v-else-if="active" :undone="reverted[active.resultId]??[]" :key="active.taskId" :job="active" v-model="chosen" :dirty="comparing"
             @fill="decide(active,[$event])" @dismiss="decide(active,[],true)"/>
           <template v-else>
             <button v-if="pending" class="pending" @click="show(pending)">
@@ -599,7 +604,7 @@ onUnmounted(()=>{
               <small v-else>只填入草稿，冲突项保持原样。保存前仍可编辑。</small>
               <div class="line">
                 <button @click="show()">返回创作</button>
-                <button class="primary" data-all :disabled="dirty || locked" @click="decide(active,ready)">
+                <button class="primary" data-all :disabled="comparing || locked" @click="decide(active,ready)">
                   {{fillLabel}} · {{ready.length}}
                 </button>
               </div>

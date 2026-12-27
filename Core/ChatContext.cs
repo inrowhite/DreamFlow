@@ -10,19 +10,21 @@ public record ChatMaterial(string Key,string Section,string Text);
 public record ChatModel(Target Target,string Service);
 public record ChatOptions(string Snapshot,Target? Target,string Source,string Service,string Address,
     ChatModel[] Models,ChatMaterial[] Available,string Environment,ChatGrant? Grant,string? Problem);
-public record ChatQuery(ChatChoice Choice,string Text,long Revision,Guid? Retry=null,bool Stream=true);
+public record ChatQuery(ChatChoice Choice,string Text,long Revision,Guid? Retry=null,bool Stream=true,
+    [property:System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    ChatTarget? Rewrite=null);
 public record ChatPreview(Guid Id,DateTimeOffset Expires,string Source,string Address,Quote Quote,
-    JsonElement Payload,long[] Sequences,int Omitted,string[] Materials,string[] Excluded);
+    JsonElement Payload,long[] Sequences,int Omitted,string[] Materials,string[] Excluded,int[] Versions);
 internal record ChatAccess(Guid Id,string Basis,ChatGrant Grant);
 internal record ChatSetting(Guid Revision,Target? Target);
 internal record ChatContext(ChatOptions View,ChatAccess? Access,Agent Agent,ModelSpec? Model,string Basis);
-internal record ChatHistoryLine(long Sequence,bool Mine,string Text);
+internal record ChatHistoryLine(long Sequence,bool Mine,string Text,int Version=1);
 internal record PreparedChat(ChatQuery Query,ChatPreview View,CallPlan Plan,string Scope,long Last,long Turn,
     DateOnly Day,Guid? Cost=null);
 
 public sealed partial class PrivateChat
 {
-    static readonly Dictionary<string,string> Sections=new(){
+    internal static readonly Dictionary<string,string> Sections=new(){
         ["basic"]="对外自述",["personality"]="性格",["speech"]="表达习惯",["belief"]="目标与取舍",
         ["life"]="生活习惯",["history"]="共同可知的过往",["appearance"]="外貌"
     };
@@ -155,26 +157,34 @@ public sealed partial class PrivateChat
         return result.ToArray();
     }
 
-    static (ChatHistoryLine[] Lines,int Total) HistoryFor(Store db,ChatThread room,string scope,long before,int capacity,ChatEstimate estimate)
+    // 对每条来源按它自己当时的历史号重建范围，仍要求本次授权标识、服务与资料完全一致。
+    static bool CanReuse(Store db,ChatTurn turn,ChatAccess access) =>
+        turn.Mode=="online" && PriorScope(db,turn)==CallPlan.Hash(new {access.Id,access.Basis,turn.History});
+
+    static (ChatHistoryLine[] Lines,int Total) HistoryFor(Store db,ChatThread room,ChatAccess access,long before,int capacity,ChatEstimate estimate)
     {
         var prior=db.ChatMessages.AsNoTracking().Where(m=>m.ConversationId==room.Id && m.Sequence<before && m.Mode=="online");
         var total=prior.Count();
         if(total==0 || capacity<=0)return ([],total);
         var rows=from m in prior
-            join v in db.ChatVersions on m.Id equals v.MessageId
-            where v.Number==1 && !m.Disabled
+            join v in db.CurrentVersions on m.Id equals v.MessageId
+            where !m.Disabled
             orderby m.Sequence descending
-            select new {m,v.Text};
+            select new {m,v.Text,v.Number};
+        var changes=(from c in db.ChatChanges join m in db.ChatMessages on c.MessageId equals m.Id
+            where m.ConversationId==room.Id && m.Mode=="online" && m.Sequence<before
+            select new {m.Sequence,c.History}).ToArray();
         IEnumerable<ChatHistoryLine> Verified()
         {
             foreach(var row in rows)
             {
                 var m=row.m;
-                var turn=m.ResultId==null ? db.ChatTurns.SingleOrDefault(t=>t.MessageId==m.Id && t.Attempt==0):
-                    db.ChatTurns.SingleOrDefault(t=>db.ModelCalls.Any(c=>c.Id==t.TaskId && c.ResultId==m.ResultId && c.ResultState=="applied"));
-                if(turn==null || turn.Mode!="online" || turn.ConversationId!=room.Id || turn.History!=room.History ||
-                    PriorScope(db,turn)!=scope || (m.ResultId!=null && turn.State!="applied")) yield break;
-                yield return new(m.Sequence,m.SenderId==room.UserId,row.Text);
+                var turn=Origin(db,m,row.Number);
+                if(turn==null || turn.ConversationId!=room.Id || !CanReuse(db,turn,access))yield break;
+                // 下游人物回答可能复述已停用内容。保留本地历史，保守排除修订前生成的后续回复。
+                if(m.ResultId!=null && (db.ChatMessages.Find(turn.MessageId) is not {Disabled:false} ||
+                    changes.Any(c=>c.Sequence<m.Sequence && c.History>=turn.History)))continue;
+                yield return new(m.Sequence,m.SenderId==room.UserId,row.Text,row.Number);
             }
         }
         return (Fit(Verified(),capacity,estimate),total);
@@ -182,7 +192,7 @@ public sealed partial class PrivateChat
 
 
     static PreparedChat Prepare(Store db,ChatThread room,ChatQuery query,Budget budget,Guid turnId,Guid charge,
-        long before,long previousTurn,DateTimeOffset now,ChatEstimate estimate=ChatEstimate.Utf8)
+        long before,long previousTurn,DateTimeOffset now,ChatEstimate estimate=ChatEstimate.Utf8,bool legacyLf=false)
     {
         var current=Resolve(db,room,query.Choice);
         var view=current.View;
@@ -194,14 +204,22 @@ public sealed partial class PrivateChat
         var target=view.Target!;
         var scope=CallPlan.Hash(new {access.Id,access.Basis,room.History});
         string text=query.Text;
-        if(query.Retry is Guid retry)
+        if(query.Rewrite is {} rewrite)
+        {
+            if(text!="" || query.Retry!=null)throw Changed();
+            var input=Trigger(db,room,rewrite,"online",access);
+            before=input.Sequence;
+            text=db.CurrentVersions.Single(v=>v.MessageId==input.Id).Text;
+        }
+        else if(query.Retry is Guid retry)
         {
             var old=db.ChatTurns.Find(retry);
             if(text!="" || old==null || old.Mode!="online" || old.ConversationId!=room.Id || old.Number!=previousTurn ||
                 old.State is not ("failed" or "stopped" or "stale") || old.Sequence!=before || PriorScope(db,old)!=scope ||
                 db.ChatMessages.Find(old.MessageId) is not {Disabled:false,Mode:"online"} ||
                 old.TaskId is Guid job && CallStore.NeedsReview(db,job)) throw Changed();
-            text=db.ChatVersions.Find(old.MessageId,1)!.Text;
+            if(Regeneration(db,old)!=null)throw Changed();
+            text=db.CurrentVersions.Single(v=>v.MessageId==old.MessageId).Text;
         }
         if(string.IsNullOrWhiteSpace(text) || text.Length>8000)throw new CatalogError("请输入 1 至 8000 字。");
         var chosen=view.Available.Where(f=>grant.Fragments.Contains(f.Key)).ToArray();
@@ -210,12 +228,12 @@ public sealed partial class PrivateChat
         if(grant.Environment)info.Add(view.Environment);
         if(grant.Relation!="")info.Add("双方关系："+grant.Relation);
         info.AddRange(chosen.Select(m=>m.Section+"："+m.Text));
-        var rule=ActorRules+"\n"+string.Join("\n",info);
+        var rule=ActorRules.ReplaceLineEndings(legacyLf?"\n":"\r\n")+"\n"+string.Join("\n",info);
         int output=Math.Min(actor.Output,model.Output);
         int limit=Math.Min(actor.Context,model.Context)-output;
         int required=64+TextUnits(rule,estimate)+TextUnits(text,estimate);
         if(required>limit)throw new CatalogError("必要规则、所选资料和本次输入超出上下文，请减少勾选、缩短输入或调整上下文。");
-        var (history,total)=HistoryFor(db,room,scope,before,grant.History && actor.UseHistory?limit-required:0,estimate);
+        var (history,total)=HistoryFor(db,room,access,before,grant.History && actor.UseHistory?limit-required:0,estimate);
         ChatLine[] messages=[new("system",rule),..history.Select(m=>new ChatLine(m.Mine?"user":"assistant",m.Text)),new("user",text)];
         var tokens=required+history.Sum(m=>HistoryUnits(m,estimate));
         var quote=Billing.Calculate(db,new(charge,target.Provider,target.Model,tokens,output,false),budget);
@@ -231,7 +249,7 @@ public sealed partial class PrivateChat
         if(total>history.Length)excluded.Add("超出容量或来源授权失效的历史不发送。");
         if(view.Available.Length>chosen.Length)excluded.Add("未勾选的档案片段不发送。");
         return new(query,new(Guid.NewGuid(),now.AddMinutes(5),view.Source,view.Address+"/chat/completions",
-            quote,payload,history.Select(h=>h.Sequence).ToArray(),total-history.Length,info.ToArray(),excluded.ToArray()),
+            quote,payload,history.Select(h=>h.Sequence).ToArray(),total-history.Length,info.ToArray(),excluded.ToArray(),history.Select(h=>h.Version).ToArray()),
             plan,scope,before,previousTurn,DateOnly.FromDateTime(now.DateTime));
     }
 
@@ -278,7 +296,7 @@ public sealed partial class PrivateChat
         var room=Room(db,item.Query.Choice.ConversationId,true);
         var last=db.ConversationScopes.Find(room.Id)!.LastSequence;
         if(item.Query.Revision!=OnlineDraft(db,room).Revision || item.View.Expires<=now || DateOnly.FromDateTime(now.DateTime)!=item.Day ||
-            last+(item.Query.Retry==null?1:0)!=item.Last || room.Turn!=item.Turn ||
+            (item.Query.Rewrite is {} rewrite?rewrite.Last!=last:last+(item.Query.Retry==null?1:0)!=item.Last) || room.Turn!=item.Turn ||
             Prepare(db,room,item.Query,live.Ledger.Settings(db),item.Plan.OperationId,item.Plan.Quote.Request.Id,
                 item.Last,item.Turn,now).Plan.Digest!=item.Plan.Digest)throw Changed();
         return item;

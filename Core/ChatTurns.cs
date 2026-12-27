@@ -8,10 +8,11 @@ public record ChatSend(Guid OperationId,Guid ConversationId,Guid MessageId,long 
     Guid? Retry=null,decimal? Approved=null,Guid? Budget=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] string? Mode=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Guid? Preview=null,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Guid? Cost=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Guid? Cost=null,
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ChatTarget? Rewrite=null);
 public record ChatReceipt(Guid? TurnId,decimal? Estimate=null,Guid? Budget=null,string? Currency=null);
 public record ChatStatus(string State,Guid? TurnId=null);
-public record ChatProgress(Guid Id,Guid MessageId,string State,string Text,string Notice,string? Charge,bool CanRetry=true,string Mode="demo");
+public record ChatProgress(Guid Id,Guid MessageId,string State,string Text,string Notice,string? Charge,bool CanRetry=true,string Mode="demo",Guid? Target=null);
 public record ChatStop(Guid ConversationId,Guid TurnId);
 
 public sealed partial class PrivateChat
@@ -49,7 +50,7 @@ public sealed partial class PrivateChat
 
     static bool Current(Store db,ChatThread room,ChatTurn turn) =>
         turn.ConversationId==room.Id && turn.Number==room.Turn && turn.State=="waiting" &&
-        turn.History==room.History && db.ConversationScopes.Find(room.Id)!.LastSequence==turn.Sequence &&
+        turn.History==room.History && db.ConversationScopes.Find(room.Id)!.LastSequence==(Regeneration(db,turn)?.Last??turn.Sequence) &&
         db.ChatMessages.Find(turn.MessageId) is {Disabled:false} m && m.SenderId==room.UserId &&
         m.ConversationId==room.Id && m.Mode==turn.Mode && turn.Dependencies.Length>0 && Fresh(db,room,turn);
 
@@ -58,9 +59,9 @@ public sealed partial class PrivateChat
         db.ChatThreads.Find(id) is {} room && db.ChatTurns.Find(turnId) is {} turn &&
         turn.Dependencies==owner.Selection && Current(db,room,turn);
 
-    static ChatLine[] Context(Store db,ChatThread room,string? pending)
+    static ChatLine[] Context(Store db,ChatThread room,string? pending,long? before=null)
     {
-        var recent=Lines(db,room.Id,0,null,true).Take(pending==null?6:5).ToArray().Reverse();
+        var recent=Lines(db,room.Id,0,before,true).Take(pending==null?6:5).ToArray().Reverse();
         var lines=recent.Select(m=>new ChatLine(m.Mine?"user":"assistant",m.Text)).ToList();
         if(pending!=null) lines.Add(new("user",pending));
         return [new("system","本地模拟对话，仅扮演"+room.Label+"。"),..lines];
@@ -73,11 +74,12 @@ public sealed partial class PrivateChat
     {
         var room=db.ChatThreads.Find(turn.ConversationId)!;
         if(!Current(db,room,turn)) throw Changed();
-        var lines=Context(db,room,null);
+        var rewrite=Regeneration(db,turn);
+        var lines=Context(db,room,null,rewrite==null?null:turn.Sequence+1);
         var quote=Estimate(db,ledger,lines,charge);
         var owner=new CallOwner(CallPurpose.LocalChat,"actor",Guid.Empty,turn.Dependencies,room.Id,ObjectRevision:turn.Id);
         var request=new CompletionRequest(Agents.Demo,Guid.Empty,"本机内存",lines,0,false,stream,false,
-            quote.Request.Output,false,"actor","chat",quote.Request.Input);
+            quote.Request.Output,false,"actor",rewrite==null?"chat":"rewrite/"+turn.Attempt,quote.Request.Input);
         return new(turn.Id,owner,request,quote);
     }
 
@@ -132,7 +134,7 @@ public sealed partial class PrivateChat
             {
                 var query=item.Query;
                 if(query.Choice.ConversationId!=command.ConversationId || query.Text!=command.Text ||
-                    query.Revision!=command.Revision || query.Retry!=command.Retry)throw Changed();
+                    query.Revision!=command.Revision || query.Retry!=command.Retry || query.Rewrite!=command.Rewrite)throw Changed();
                 previews.Remove(id);
             }
         }
@@ -156,9 +158,19 @@ public sealed partial class PrivateChat
             var input=mode=="online"?OnlineDraft(db,room):db.ChatInputs.Find(room.Id)!;
             var prepared=command.Preview is Guid key?Review(db,key):null;
             int attempt=0;
-            if(command.Retry is Guid previous)
+            ChatMessage? original=null;
+            if(command.Rewrite is {} target)
             {
-                if(old==null || old.Mode!=mode || old.Id!=previous || old.MessageId!=command.MessageId ||
+                if(command.Text!="" || command.Retry!=null || input.Revision!=command.Revision ||
+                    old?.State=="waiting" && Progress(db,room)?.State is "waiting" or "candidate")throw Changed();
+                var access=prepared==null?null:Resolve(db,room,prepared.Query.Choice).Access;
+                original=Trigger(db,room,target,mode,access);
+                if(original.Id!=command.MessageId)throw Changed();
+                attempt=db.ChatTurns.Where(t=>t.MessageId==original.Id).Max(t=>t.Attempt)+1;
+            }
+            else if(command.Retry is Guid previous)
+            {
+                if(old==null || Regeneration(db,old)!=null || old.Mode!=mode || old.Id!=previous || old.MessageId!=command.MessageId ||
                     old.State is not ("failed" or "stopped" or "stale") || command.Text!="" ||
                     old.TaskId is Guid job && CallStore.NeedsReview(db,job) ||
                     db.ChatMessages.Find(old.MessageId)!.Disabled || old.History!=room.History) throw Changed();
@@ -169,8 +181,8 @@ public sealed partial class PrivateChat
                 if(string.IsNullOrWhiteSpace(command.Text) || command.Text.Length>8000) throw new CatalogError("请输入 1 至 8000 字。");
                 if(db.ChatMessages.Find(command.MessageId) is {} saved)
                 {
-                    if(mode=="online" || saved.Mode!=mode || saved.ConversationId!=room.Id || saved.SenderId!=room.UserId ||
-                        db.ChatVersions.Find(saved.Id,1)?.Text!=command.Text) throw Changed();
+                    if(saved.Disabled || mode=="online" || saved.Mode!=mode || saved.ConversationId!=room.Id || saved.SenderId!=room.UserId ||
+                        db.CurrentVersions.SingleOrDefault(v=>v.MessageId==saved.Id)?.Text!=command.Text) throw Changed();
                     var initial=db.ChatTurns.Single(t=>t.MessageId==saved.Id && t.Attempt==0);
                     db.ChatOperations.Add(new(command.OperationId,digest,initial.Id));
                     return new ChatReceipt(initial.Id);
@@ -179,11 +191,11 @@ public sealed partial class PrivateChat
             }
             var dependencies=prepared?.Plan.Owner.Selection??Dependencies(db,room);
             if(dependencies=="") throw Changed();
-            var quote=prepared?.Plan.Quote??Estimate(db,engine.Ledger,Context(db,room,attempt==0?command.Text:null),Guid.NewGuid());
+            var quote=prepared?.Plan.Quote??Estimate(db,engine.Ledger,Context(db,room,attempt==0?command.Text:null,original?.Sequence+1),Guid.NewGuid());
             if(prepared!=null)live!.Ledger.CheckOnline(db,quote);
             if(prepared!=null && (prepared.Query.Choice.ConversationId!=command.ConversationId ||
                 prepared.Query.Text!=command.Text || prepared.Query.Revision!=command.Revision ||
-                prepared.Query.Retry!=command.Retry || command.Approved!=null || command.Budget!=null))throw Changed();
+                prepared.Query.Retry!=command.Retry || prepared.Query.Rewrite!=command.Rewrite || command.Approved!=null || command.Budget!=null))throw Changed();
             if(quote.NeedsConfirmation && (prepared!=null?command.Cost==null:
                 command.Approved!=quote.Estimate || command.Budget!=quote.BudgetRevision))
                 return new ChatReceipt(null,quote.Estimate,quote.BudgetRevision,quote.Price.Accounting);
@@ -192,7 +204,7 @@ public sealed partial class PrivateChat
             {
                 cancel=old.TaskId;
                 cancelMode=old.Mode;
-                db.Entry(old).Property(t=>t.State).CurrentValue="stale";
+                Invalidate(db,old);
             }
             var sequence=db.ConversationScopes.Find(room.Id)!.LastSequence;
             if(attempt==0)
@@ -202,12 +214,17 @@ public sealed partial class PrivateChat
                 if(prepared!=null)SaveOnline(db,cleared);
                 else db.Entry(input).CurrentValues.SetValues(cleared);
             }
-            var turn=new ChatTurn(prepared?.Plan.OperationId??Guid.NewGuid(),room.Id,room.Turn+1,command.MessageId,attempt,sequence,
+            var turn=new ChatTurn(prepared?.Plan.OperationId??Guid.NewGuid(),room.Id,room.Turn+1,command.MessageId,attempt,original?.Sequence??sequence,
                 room.History,dependencies,"waiting",Mode:mode);
             db.Entry(room).Property(r=>r.Turn).CurrentValue=turn.Number;
             db.ChatTurns.Add(turn);
             if(prepared==null)db.ChatOperations.Add(new(command.OperationId,digest,turn.Id));
             db.SaveChanges();
+            if(command.Rewrite is {} replacement)
+            {
+                db.ChatRegenerations.Add(new(turn.Id,replacement.MessageId,replacement.Version,sequence));
+                db.SaveChanges();
+            }
             request=prepared?.Plan??Plan(db,turn,engine.Ledger,quote.Request.Id,Stream);
             if(request.Quote!=quote) throw Changed();
             return new ChatReceipt(turn.Id);
@@ -252,6 +269,8 @@ public sealed partial class PrivateChat
             var turn=db.ChatTurns.Find(command.TurnId)??throw Changed();
             if(turn.ConversationId!=room.Id) throw Changed();
             if(turn.State!="waiting" || room.Turn!=turn.Number) return (false,(Guid?)null,turn.Mode);
+            if(Regeneration(db,turn)!=null && turn.TaskId is Guid job && db.ModelCalls.Find(job) is {ResultState:"candidate"} call)
+                db.Entry(call).Property(c=>c.ResultState).CurrentValue="stale";
             db.Entry(turn).Property(t=>t.State).CurrentValue="stopped";
             return (true,turn.TaskId,turn.Mode);
         });
@@ -301,6 +320,8 @@ public sealed partial class PrivateChat
             var current=Current(db,room,turn);
             bool accept=candidate && result!.Body.State==BodyState.Available && current &&
                 result.Task.ResultState=="candidate" && CheckEffects?.Invoke(db,turn)!=false;
+            // 等待作者明确采纳。进程重启、费用结算和通知重放均不能替换原回复。
+            if(accept && Regeneration(db,turn)!=null)return false;
             if(accept)
             {
                 Append(db,room,Guid.NewGuid(),result!.Reply,call!.ResultId,turn.Mode);
@@ -336,6 +357,7 @@ public sealed partial class PrivateChat
         if(turn==null || turn.State=="applied") return null;
         ChatProgress Review()=>new(turn.Id,turn.MessageId,"stale","","该轮记录异常，请核对流水。已保留用户消息。",null,false,turn.Mode);
         if(turn.TaskId is Guid key && CallStore.NeedsReview(db,key))return Review();
+        var rewrite=Regeneration(db,turn);
         bool visible=turn.History==room.History && Fresh(db,room,turn)
             && db.ChatMessages.Find(turn.MessageId) is {Disabled:false};
         var call=turn.TaskId is Guid task?db.ModelCalls.Find(task):null;
@@ -347,19 +369,25 @@ public sealed partial class PrivateChat
             CallBody body;
             try { body=Executor(turn.Mode).Store.Read(call.Id).Body; }
             catch(Exception e) when(CallStore.IsDataError(e)){return Review();}
-            if(body.State==BodyState.Available) text=body.Text;
+            if(body.State==BodyState.Available && !(rewrite!=null && state=="stopped" && call.ResultState=="stale"))text=body.Text;
+            if(rewrite!=null && call.Stage=="finished" && state=="waiting" && body.State!=BodyState.Unavailable)
+                state=call.ResultState=="candidate" && body.State==BodyState.Available?"candidate":"stale";
             if(state=="waiting" && call.Stage=="finished" && body.State==BodyState.Unavailable)
                 return new(turn.Id,turn.MessageId,state,"","回复暂时无法读取。解除文件占用后重启核对，请勿重复发送。",charge?.State,false,turn.Mode);
         }
         string notice=state switch {
+            "candidate"=>"候选已生成，原回复仍有效。采纳不会再次计费。",
+            "stopped" when rewrite!=null=>"已停止或放弃候选，原回复未变。",
             "stopped"=>"已停止，片段未发送。",
             "stale"=>"人物或会话状态已更新，本次回复未发送。",
+            "failed" when rewrite!=null && call==null=>"未能开始重生成，请核对配置和预算。原回复未变。",
             "failed" when turn.Mode=="online" && call==null=>"消息已保存，在线任务未建立，请核对配置和预算后手动重试。",
             "failed" when turn.Mode=="online"=>OnlineNotice(call!),
+            "failed" when rewrite!=null=>"未收到完整候选，原回复未变。",
             "failed" when call==null=>"消息已保存，未能开始模拟。请核对模拟预算后重试。",
             "failed"=>"未收到完整回复，已保存你的消息。",
             _=>turn.Mode=="online"?"正在生成在线回复…":"正在生成模拟回复…"
         };
-        return new(turn.Id,turn.MessageId,state,text,notice,charge?.State,true,turn.Mode);
+        return new(turn.Id,turn.MessageId,state,text,notice,charge?.State,rewrite==null && turn.History==room.History,turn.Mode,rewrite?.MessageId);
     }
 }

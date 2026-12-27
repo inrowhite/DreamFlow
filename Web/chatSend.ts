@@ -42,7 +42,7 @@ async function execute(post:Post,cmd:Send):Promise<Outcome>{
 }
 
 function restoreText(d:Local,cmd:Send){
-  if(cmd.retry)return
+  if(cmd.retry || cmd.rewrite)return
   if(d.text)d.held=cmd.text
   else{
     d.text=cmd.text
@@ -77,7 +77,7 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,pre
       const retry=typeof intent==='object'?intent:undefined
       const saved=storage.save(d)
       cmd={...(d.mode==='online'?{mode:'online' as const,preview}:{}),operationId:crypto.randomUUID(),conversationId:d.conversationId,revision:d.revision,
-        messageId:retry?.messageId??crypto.randomUUID(),text:retry?'':d.text,retry:retry?.id}
+        messageId:retry?.messageId??crypto.randomUUID(),text:retry?'':d.text,retry:retry?.rewrite?undefined:retry?.id,rewrite:retry?.rewrite}
       d.sending=cmd
       d.preparing=true
       if(!retry){d.text='';d.caret=0;d.dirty=false}
@@ -120,7 +120,7 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,pre
     const result=intent==='check'?await checkSend(post,cmd):await execute(post,cmd)
     switch(result.state){
       case 'committed':
-        if(!cmd.retry){
+        if(!cmd.retry && !cmd.rewrite){
           d.revision=Math.max(d.revision,cmd.revision+1)
           d.dirty=!!d.text
         }
@@ -154,6 +154,6 @@ export function pendingCopy(id:string,raw?:string):Send|undefined{
     const cmd=JSON.parse(raw)
     if(cmd.conversationId===id && guid(cmd.operationId) && guid(cmd.messageId) &&
       Number.isSafeInteger(cmd.revision) && cmd.revision>=0 && typeof cmd.text==='string' && cmd.text.length<=8000 &&
-      (cmd.retry==null?cmd.text.trim():guid(cmd.retry) && cmd.text===''))return cmd
+      (cmd.rewrite?guid(cmd.rewrite.messageId) && cmd.text==='' && !cmd.retry:cmd.retry==null?cmd.text.trim():guid(cmd.retry) && cmd.text===''))return cmd
   }catch{ /* 无法核对的恢复副本仍允许阅读 */ }
 }

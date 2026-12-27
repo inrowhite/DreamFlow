@@ -78,7 +78,9 @@ static class WorldSmoke
         await expect("el('[data-world-name]')?.value==='九州仙途'","restore unfinished world");
         await Js("addArt('pick')");
         await expect("el('.world-dialog .image-field img')?.naturalWidth>0","binary picker preview");
-        await expect("cancelArt() && el('[data-world-name]').value==='九州仙途'","cancel cover picker keeps world form");
+        await SmokeCheck.Expect(web,"world-cover","cancel cover picker keeps world form","""
+            cancel:cancelArt(),name:el('[data-world-name]')?.value==='九州仙途'
+            """);
         await Capture("edit");
         await Js("""
             const beforeSave=window.fetch;
@@ -119,22 +121,51 @@ static class WorldSmoke
         await expect("!!el('dialog.world-dialog:modal [data-include]:enabled') && !!el('[data-save-world]:enabled')",
             "copy dialog ready");
         await Js("worldName('九州夜话');tap('[data-include]')");
+        await expect("el('[data-world-name]')?.value==='九州夜话' && el('[data-include]')?.checked && !!el('[data-save-world]:enabled')",
+            "copy name and branches selected before source changes");
         var people = new People(profile);
+        var source=new Worlds(profile).List().Single();
         people.Apply(new(Guid.NewGuid(),people.Read(true).Revision,"profile",Name:"我"));
-        await Js("saveWorld()");
-        await expect("""
-            !!el('[data-review-source]:enabled') && el('[data-world-name]')?.value==='九州夜话' &&
-            el('[data-include]')?.checked && el('.world-dialog [role=alert]')?.innerText.includes('来源已变化')
-            ""","stale copy retains form");
+        var changed=people.Read(true).Revision;
+        if(source.PeopleRevision==changed)throw new InvalidOperationException("S-04 source did not change");
+        await Js($$"""
+            window.copyProbe={form:el('.world-dialog'),requests:0,original:'{{source.PeopleRevision}}',updated:'{{changed}}'}
+            window.copyFetch=window.fetch
+            window.fetch=async(p,o)=>{
+              const copy=p==='/api/worlds' && o?.method==='POST'
+              if(copy){
+                const req=JSON.parse(o.body),s=copyProbe
+                s.requests++
+                s.source=req.revision==='{{source.Revision}}' && req.peopleRevision===(s.requests===1?s.original:s.updated)
+                s.scope=req.includeBranches && req.name==='九州夜话'
+              }
+              const response=await copyFetch(p,o)
+              if(copy && response.status===409)copyProbe.rejected=(await response.clone().json()).code==='copy_source_changed'
+              return response
+            }
+            saveWorld()
+            """);
+        await SmokeCheck.Expect(web,"S-04","stale copy retains form","""
+            one:copyProbe.requests===1,stale:copyProbe.source===true,scope:copyProbe.scope===true,rejected:copyProbe.rejected===true,
+            same:copyProbe.form===el('dialog.world-dialog:modal'),review:!!el('[data-review-source]:enabled'),
+            name:el('[data-world-name]')?.value==='九州夜话',branches:!!el('[data-include]')?.checked,
+            alert:!!el('.world-dialog [role=alert]')?.innerText.includes('来源已变化')
+            """,()=>"worlds="+new Worlds(profile).List().Length);
+        if(new Worlds(profile).List().Length!=1)throw new InvalidOperationException("S-04 unexpected copy");
+        await Capture("stale-copy");
         await Js("tap('[data-review-source]')");
         await expect("""
             !!el('[data-save-world]:enabled') && el('.world-dialog [role=alert]')?.innerText.includes('已刷新来源') &&
             el('.world-dialog')?.innerText.includes('门下日常 · 副本')
             ""","review updated copy scope before saving");
         if (new Worlds(profile).List().Length != 1) throw new InvalidOperationException();
+        await expect("copyProbe.requests===1 && el('[data-world-name]').value==='九州夜话' && el('[data-include]').checked",
+            "review preserves form and does not copy before reconfirmation");
         await Js("saveWorld()");
         await expect("!el('dialog.world-dialog[open]') && el('.world-hero h2')?.innerText==='九州夜话' && document.querySelectorAll('[data-branch]').length===3",
             "copy world with branches");
+        await expect("copyProbe.requests===2 && copyProbe.source && copyProbe.scope","copy resubmitted with updated source and exact scope");
+        await Js("window.fetch=copyFetch;delete window.copyFetch;delete window.copyProbe");
         await Js("""
             beforeSave('/api/worlds').then(r=>r.json()).then(rows=>{
               const copy=rows.find(w=>w.settings.name==='九州夜话')

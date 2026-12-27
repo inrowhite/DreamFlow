@@ -43,7 +43,7 @@ function site(request){
     withAutomaticReconnect(){return this}
     build(){return hub}
   }
-  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./ZoomImage.vue':{},'./ChatRequest.vue':{},
+  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./ZoomImage.vue':{},'./ChatRequest.vue':{},'./ChatRevisions.vue':{},
     '@microsoft/signalr':{HubConnectionBuilder,HttpTransportType:{},LogLevel:{},
       HubConnectionState:{Disconnected:'Disconnected',Connected:'Connected'}}}
   const service=modules['./service']=loadService(modules,host,async(url,init)=>{
@@ -416,3 +416,32 @@ for(const late of ['旧成功','旧错误','旧超时']){
     assert.deepEqual(posts.map(([path,c])=>[path,c.preview,c.text]),[['chat/send','B','输入B']])
   })
 }
+
+test('重生成复用原提问，独立草稿不清空，丢回执后只读核对',async()=>{
+  const {storage,service,at,copies}=site(path=>{
+    if(path==='chat/send')return new Response('{}',{status:507})
+    if(path==='chat/status')return {state:'committed',turnId}
+  })
+  const d=storage.restoreDraft({...page(A,[],'下一条').input,mode:'online'})
+  const rewrite={messageId:crypto.randomUUID(),version:2,history:3,last:11}
+  const intent={id:crypto.randomUUID(),messageId:crypto.randomUUID(),rewrite}
+  await send.submit(d,intent,service.api,storage,crypto.randomUUID())
+  const cmd=at('chat/send')[0].cmd
+  assert.deepEqual(cmd.rewrite,rewrite)
+  assert.equal(cmd.text,'')
+  assert.equal(cmd.retry,undefined)
+  assert.equal(cmd.messageId,intent.messageId)
+  assert.deepEqual(send.pendingCopy(A,copies.at(-1).pending),cmd)
+  await send.submit(d,'check',service.api,storage)
+  assert.equal(d.revision,0)
+  assert.equal(d.text,'下一条')
+  assert.equal(at('chat/send').length,1)
+  assert.deepEqual(at('chat/status')[0].cmd,cmd)
+})
+test('沉浸式按现有标记区分动作、场景、对白，原文和格式保持',()=>{
+  const text='【渡口】（看向远处）船来了。\n*挥手*<script>无执行</script>'
+  const parts=chat.performanceParts(text)
+  assert.deepEqual(parts.map(s=>s.kind),['scene','action','dialogue','action','dialogue'])
+  assert.equal(parts.map(s=>s.value).join(''),text)
+  assert.equal(chat.performanceParts('【未闭合')[0].kind,'dialogue')
+})

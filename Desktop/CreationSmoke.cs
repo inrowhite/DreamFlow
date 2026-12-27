@@ -200,14 +200,70 @@ static class CreationSmoke
         await expect("!!el('[data-not-shared]') && !el('[data-proof]').innerText.includes('不外发的旧背景')","warn about unsent prior facts");
         await Send();
         await expect("document.querySelectorAll('[data-diff]').length===1 && !!el('[data-adopt=history]:enabled')","limited change");
-        await Js("typeWorld('[data-section=history] textarea','后来手写的版本')");
-        await expect("""
-            el('[data-diff=history]')?.innerText.includes('不外发的旧背景') &&
-            el('[data-diff=history]').innerText.includes('后来手写的版本') && !el('[data-adopt=history]')
-            ""","conflict compares original current and suggested text");
-        await expect("!el('[data-all]') && el('[data-actions]').innerText.includes('冲突')","no bulk fill over conflict");
-        await Js("el('[data-diff=history]').scrollIntoView({block:'center'})");
-        await Capture("conflict");
+        await Js("""
+            window.diffProbe={writes:0,results:0,suggestion:el('[data-diff=history] .proposed p').textContent,
+              input:el('[data-section=history] textarea'),hold:true}
+            window.diffFetch=window.fetch
+            window.fetch=async(p,o)=>{
+              const response=await diffFetch(p,o),d=diffProbe
+              if(p==='/api/creation/draft' && response.ok){
+                const sent=JSON.parse(o.body),draft=await response.clone().json()
+                d.changed=draft.revision!==sent.revision
+                d.saved=draft.content.archive.fragments.find(f=>f.section==='history')?.text===d.input.value
+                d.writes++
+              }
+              if(typeof p==='string' && p.startsWith('/api/creation/') && p.endsWith('/results') && response.ok){
+                const rows=await response.clone().json()
+                const job=rows.find(j=>j.purpose==='ReviseCharacter' && !j.dismissed)
+                const item=job?.items.find(i=>i.key==='history')
+                if(item?.state==='conflict' && item.before===d.input.value){
+                  d.complete=job.stage==='finished' && item.original==='不外发的旧背景' && item.after===d.suggestion
+                  d.results++
+                  if(d.hold)await new Promise(resolve=>(d.gates??=[]).push(resolve))
+                }
+              }
+              return response
+            }
+            typeWorld('[data-section=history] textarea','后来手写的版本')
+            """);
+        try
+        {
+            await SmokeCheck.Expect(web,"S-03-save","history edit committed and conflict computed","""
+                edited:diffProbe.input.value==='后来手写的版本',saved:diffProbe.saved===true,
+                version:diffProbe.changed===true,complete:diffProbe.complete===true,held:!!diffProbe.gates?.length
+                """);
+            var blocked=await Js("!el('[data-adopt=history]:enabled') && !el('[data-all]:enabled')");
+            Console.WriteLine("S-03 awaiting comparison blocks direct and bulk adoption="+blocked);
+            await Js("diffProbe.hold=false;diffProbe.gates.forEach(release=>release())");
+            await SmokeCheck.Expect(web,"S-03","conflict compares original current and suggested text","""
+                original:!!el('[data-diff=history]')?.innerText.includes('不外发的旧背景'),
+                current:!!el('[data-diff=history]')?.innerText.includes('后来手写的版本'),
+                suggestion:!!diffProbe.suggestion && el('[data-diff=history] .proposed p')?.textContent===diffProbe.suggestion,
+                noAdopt:!el('[data-adopt=history]'),input:el('[data-section=history] textarea')?.value==='后来手写的版本'
+                """);
+            await expect("!el('[data-all]') && el('[data-actions]').innerText.includes('冲突')","no bulk fill over conflict");
+            await Js("el('[data-diff=history]').scrollIntoView({block:'center'})");
+            await Capture("conflict");
+            // Ctrl+S 会取消自动暂存计时器，仍应在同一笔结果中重算冲突。
+            await Js("""
+                diffProbe.results=0;diffProbe.changed=diffProbe.saved=diffProbe.complete=false
+                typeWorld('[data-section=history] textarea','再次手写的版本')
+                diffProbe.input.dispatchEvent(new KeyboardEvent('keydown',{key:'s',ctrlKey:true,bubbles:true,cancelable:true}))
+                """);
+            await SmokeCheck.Expect(web,"S-03-shortcut","shortcut save refreshes existing conflict","""
+                written:diffProbe.writes===2,version:diffProbe.changed===true,saved:diffProbe.saved===true,
+                refreshed:diffProbe.results>0,server:diffProbe.complete===true,
+                current:!!el('[data-diff=history]')?.innerText.includes('再次手写的版本'),
+                input:el('[data-section=history] textarea')?.value==='再次手写的版本',
+                noAdopt:!el('[data-adopt=history]') && !el('[data-all]')
+                """);
+            if(blocked!="true")throw new InvalidOperationException("S-03 early adoption");
+            Console.WriteLine("PASS pending comparison blocks old single and bulk actions");
+        }
+        finally
+        {
+            await Js("diffProbe.hold=false;diffProbe.gates?.forEach(release=>release());window.fetch=diffFetch");
+        }
         await Js("tap('.studio button.discard')");
         await expect("!!el('.studio [data-discard]:enabled')","discard edit ready");
         await Js("tap('.studio [data-discard]')");

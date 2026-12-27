@@ -6,9 +6,12 @@ namespace DreamFlow.Core;
 // 选人使用作者界面，聊天端只接收确认过的称呼和允许展示的形象。
 public record OpenChat(Guid OperationId,Guid Revision,Guid CardId,string Label,bool ShowArt=false,
     Guid? WorldId=null,Guid? BranchId=null,Guid? InstanceId=null,Guid? EnvironmentId=null,bool Independent=false);
+public record ChatDisplay(bool Pinned=false,bool Muted=false,bool Left=false,bool Immersive=false);
+public record ChatDisplayEdit(Guid ConversationId,ChatDisplay Display);
+public record ChatRead(Guid ConversationId,long Sequence);
 public record ChatCard(Guid Id,string Label,string Me,string World,string Branch,int Edition,Guid? Avatar,
-    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo");
-public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode);
+    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo",ChatDisplay? Display=null,int Unread=0,long VisibleLast=0);
+public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode,int Version=1);
 public record ChatPage(ChatCard Room,ChatLineView[] Items,ChatInput Input,ChatProgress? Progress,bool More,ChatInput OnlineInput,ChatUsage? Usage);
 public record ChatEdit(Guid OperationId,Guid ConversationId,long Revision,string Text,int Caret,string Mode="demo");
 public record ChatPosition(Guid ConversationId,long Anchor,bool AlignEnd);
@@ -124,6 +127,36 @@ public sealed partial class PrivateChat
         return own is {Inherit:false}?own:db.Visuals.Where(v=>v.InstanceId==null && v.Kind=="avatar")
             .OrderByDescending(v=>v.Number).FirstOrDefault();
     }
+    static string DisplayKey(Guid id)=>$"chat.display.{id:N}";
+    static string ReadKey(Guid id)=>$"chat.read.{id:N}";
+    static long Seen(Store db,Guid id)=>long.TryParse(db.Settings.Find(ReadKey(id))?.Value,out var n)?n:0;
+    public bool MarkRead(ChatRead read)=>Writes.Run(profile,db=>{
+        var room=Room(db,read.ConversationId);
+        if(read.Sequence<0 || read.Sequence>db.ConversationScopes.Find(room.Id)!.LastSequence)throw Changed();
+        if(read.Sequence>Seen(db,room.Id))Workspace.Write(db,ReadKey(room.Id),read.Sequence.ToString());
+        return true;
+    });
+
+    public bool Display(ChatDisplayEdit edit)=>Writes.Run(profile,db=>{
+        var room=Room(db,edit.ConversationId);
+        Workspace.Write(db,DisplayKey(room.Id),JsonSerializer.Serialize(edit.Display));
+        return true;
+    });
+
+    public ChatLineView[] Retired(Guid id,long? before)
+    {
+        using var db=new Store(profile.Database);
+        using var tx=db.Database.BeginTransaction();
+        var room=Room(db,id);
+        if(db.Instances.Find(room.UserId)?.Control!="user")throw Changed();
+        return (from m in db.ChatMessages join c in db.ChatChanges on m.Id equals c.MessageId
+            join v in db.ChatVersions on new{m.Id,Number=c.Previous} equals new{Id=v.MessageId,v.Number}
+            where m.ConversationId==id && m.Disabled && c.TurnId==null && (before==null || m.Sequence<before)
+            orderby m.Sequence descending
+            select new ChatLineView(m.Id,m.Sequence,m.SenderId==room.UserId,v.Label,v.Text,v.Avatar,
+                m.Created,m.Mode,v.Number)).Take(20).ToArray();
+    }
+
     static ChatCard Describe(Store db,ChatThread room)
     {
         var branch=db.Branches.Find(room.BranchId)!;
@@ -133,23 +166,25 @@ public sealed partial class PrivateChat
         var actor=db.Instances.Find(room.ActorId)!;
         var picture=Picture(db,room,false);
         var latest=Lines(db,room.Id,0,null).FirstOrDefault();
+        var read=Seen(db,room.Id);
+        var unread=db.ChatMessages.Count(m=>m.ConversationId==room.Id && m.SenderId==room.ActorId && !m.Disabled && m.Sequence>read);
         var recent=latest?.Text;
         if(recent?.Length>72) recent=recent[..72]+"…";
         return new(room.Id,room.Label,me,name,branch.Name,db.CardRevisions.Find(actor.CardRevisionId)!.Number,
             picture?.Avatar??picture?.Portrait,picture?.Portrait??picture?.Avatar,Picture(db,room,true)?.Avatar,
-            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,world.Archived,room.ActorId,latest?.Mode??"demo");
+            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,world.Archived,room.ActorId,latest?.Mode??"demo",
+            Setting<ChatDisplay>(db,DisplayKey(room.Id))??new(),unread,latest?.Sequence??0);
     }
     static IQueryable<ChatLineView> Lines(Store db,Guid id,long after,long? before,bool demoOnly=false)
     {
         var rows=from m in db.ChatMessages.AsNoTracking()
         join t in db.ChatThreads on m.ConversationId equals t.Id
-        join v in db.ChatVersions on m.Id equals v.MessageId
+        join v in db.CurrentVersions on m.Id equals v.MessageId
         where t.Id==id && !m.Disabled && (m.Mode=="demo" || !demoOnly && m.Mode=="online") && m.Sequence>after && (before==null || m.Sequence<before)
-            && v.Number==1
         select new {m,t.UserId,v};
         var ordered=after>0?rows.OrderBy(x=>x.m.Sequence):rows.OrderByDescending(x=>x.m.Sequence);
         return ordered.Select(x=>new ChatLineView(x.m.Id,x.m.Sequence,x.m.SenderId==x.UserId,
-            x.v.Label,x.v.Text,x.v.Avatar,x.m.Created,x.m.Mode));
+            x.v.Label,x.v.Text,x.v.Avatar,x.m.Created,x.m.Mode,x.v.Number));
     }
 
     public ChatCard[] List()
@@ -157,7 +192,7 @@ public sealed partial class PrivateChat
         using var db=new Store(profile.Database);
         using var snapshot=db.Database.BeginTransaction();
         return db.ChatThreads.Where(t=>t.Kind=="private" && t.Mode=="demo").ToArray()
-            .Select(t=>Describe(db,t)).OrderByDescending(c=>c.Time).ThenBy(c=>c.Label).ToArray();
+            .Select(t=>Describe(db,t)).OrderByDescending(c=>c.Display!.Pinned).ThenByDescending(c=>c.Time).ThenBy(c=>c.Label).ToArray();
     }
     public ChatPage Page(Guid id,long? before=null,long after=0,int size=40)
     {

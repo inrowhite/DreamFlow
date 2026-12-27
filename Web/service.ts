@@ -9,9 +9,9 @@ export const changes = new HubConnectionBuilder()
   .withUrl('/changes', { transport: HttpTransportType.LongPolling })
   .configureLogging(LogLevel.None).withAutomaticReconnect().build()
 
-export async function api(path: string, body?: unknown) {
+export async function api(path: string, body?: unknown, signal?: AbortSignal) {
   const response = await fetch('/api/' + path, body === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    ...(signal ? {signal} : {}), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   })
   const result = await response.json()
   if (!response.ok) {

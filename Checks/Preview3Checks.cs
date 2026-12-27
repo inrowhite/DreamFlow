@@ -1,13 +1,25 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using DreamFlow.Core;
+using Microsoft.EntityFrameworkCore;
 using static ChatContextChecks;
-using static OnlineChatChecks;
 
 // 只运行已交付的 preview.3 核心，旧程序只生成合成库。恢复进程使用当前程序集。
 static class Preview3Checks
 {
     const string Original="22A3E41D7F72C05EC2C1938227B0BD2AD8F146D7F2684F2768558D6278BEEBFA";
+
+    // 留样生成器会随第十五版 Core 运行。按原字段读入命令，避免绑定新版带 Rewrite 的构造器。
+    internal static ChatSend Input(PrivateChat chat,Guid room,string text,ChatChoice? choice,out ChatPreview? view)
+    {
+        var page=chat.Page(room);
+        long revision=choice==null?page.Input.Revision:page.OnlineInput.Revision;
+        view=choice==null?null:chat.Preview(JsonSerializer.Deserialize<ChatQuery>(JsonSerializer.Serialize(
+            new {Choice=choice,Text=text,Revision=revision,Stream=true}))!);
+        return JsonSerializer.Deserialize<ChatSend>(JsonSerializer.Serialize(new {
+            OperationId=Key(),ConversationId=room,MessageId=Key(),Revision=revision,Text=text,
+            Mode=choice==null?null:"online",Preview=view?.Id}))!;
+    }
 
     internal static async Task Archive(Profile p)
     {
@@ -19,12 +31,12 @@ static class Preview3Checks
         var choice=new ChatChoice(room,OnlineEstimateChecks.Priced(p));
         live.Ledger.Configure(new(Guid.Empty,"CNY",null,1,2,0,0));
         Allow(chat,choice);
-        await ChatChecks.Wait(local,chat.Send(ChatChecks.Say(chat,room,"旧模拟")).TurnId!.Value);
+        await ChatChecks.Wait(local,chat.Send(Input(chat,room,"旧模拟",null,out _)).TurnId!.Value);
         chat.Edit(new(Key(),room,1,"旧模拟草稿",3));
         ChatSend Approved(string text)
         {
-            var (send,view)=Draft(chat,choice,text);
-            return send with {Cost=chat.ApproveCost(new(view.Id,view.Quote.Estimate,view.Quote.BudgetRevision))};
+            var send=Input(chat,room,text,choice,out var view);
+            return send with {Cost=chat.ApproveCost(new(view!.Id,view.Quote.Estimate,view.Quote.BudgetRevision))};
         }
         await ChatChecks.Wait(live,chat.Send(Approved("旧在线🌙")).TurnId!.Value);
         File.WriteAllText(Path.Combine(p.Root,"unused"),JsonSerializer.Serialize(Approved("旧批准")));
@@ -37,6 +49,54 @@ static class Preview3Checks
         versions=db.ChatVersions.OrderBy(v=>v.MessageId).ToArray(),permits=db.ChatPermits.ToArray(),
         calls=db.ModelCalls.OrderBy(c=>c.Id).ToArray(),demo=db.Charges(false).ToArray(),online=db.Charges(true).ToArray()
     });
+
+    // 只处理基线 Checks --crash 生成的四份合成样本，始终在新目录恢复。
+    internal static async Task UpgradeFixtures(string samples,Action<bool,string> check)
+    {
+        var temp=Directory.CreateTempSubdirectory("DreamFlow-v15-");
+        try
+        {
+            foreach(var name in new[]{"preview3-archive","online-chat-sent","online-chat-streaming","online-chat-finished"})
+            {
+                var p=new Profile(Path.Combine(temp.FullName,name));
+                var original=Path.Combine(samples,name);
+                foreach(var file in Directory.GetFiles(original,"*",SearchOption.AllDirectories))
+                {
+                    var dest=Path.Combine(p.Root,Path.GetRelativePath(original,file));
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                    File.Copy(file,dest);
+                }
+                string saved;
+                Guid room;
+                using(var db=new Store(p.Database))
+                {
+                    check(db.Database.GetAppliedMigrations().Count()==15 && db.ChatPermits.Single().Proof.Contains("Estimate"),
+                        "fix.1 baseline quote "+name);
+                    saved=Saved(db);
+                    room=db.ChatThreads.Single().Id;
+                }
+                Task Restart()=>CrashChecks.LaunchChild(p.Root,"recover");
+                if(name=="preview3-archive")
+                {
+                    var unused=JsonSerializer.Deserialize<ChatSend>(File.ReadAllText(Path.Combine(p.Root,"unused")))!;
+                    for(int i=0;i<2;i++)
+                    {
+                        await Restart();
+                        using var demo=new ModelCallExecutor(p,new MockCompletions());
+                        using var live=new ModelCallExecutor(p,new OnlineCompletions(p,(_,_)=>"fixture-key",new Wire()));
+                        var chat=new PrivateChat(demo,online:live);
+                        using var db=new Store(p.Database);
+                        check(db.Database.GetAppliedMigrations().Count()==16 && saved==Saved(db) &&
+                            chat.Page(room) is {Items.Length:4,Input.Text:"旧模拟草稿",Usage.State:"settled"} &&
+                            !File.Exists(Path.Combine(p.Root,"calls")),"archive unchanged after restart "+i);
+                        Reject(()=>chat.Send(unused),check,"old unused approval rejected "+i);
+                    }
+                }
+                else await ChatCrash.Verify(p,name[12..],Restart,check,true);
+            }
+        }
+        finally {temp.Delete(true);}
+    }
 
     internal static async Task Run(string original,Action<bool,string> check)
     {
@@ -88,7 +148,7 @@ static class Preview3Checks
                             page.Usage is {Amount:0.000108m,State:"settled"} && wire.Count==0 &&
                             !File.Exists(Path.Combine(p.Root,"calls")),"old archive, draft, price and usage unchanged "+n);
                     }
-                    var next=Draft(chat,new(room,new(permit.Provider,"primary")),"新预览").View;
+                    var next=OnlineChatChecks.Draft(chat,new(room,new(permit.Provider,"primary")),"新预览").View;
                     check(next.Quote.Request.Input>600 && next.Sequences.SequenceEqual([3L,4L]),
                         "new estimates apply to reauthorized use of eligible old online history only");
                 }

@@ -8,6 +8,12 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if(args is ["--v15",var samples])
+{
+    await Preview3Checks.UpgradeFixtures(samples,Check);
+    return;
+}
+
 if(args is ["--preview3-compat",var originalCore])
 {
     await Preview3Checks.Run(originalCore,Check);
@@ -20,12 +26,22 @@ if(args is ["--crash",var root,var stage])
     return;
 }
 
-if (args is ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
+if(args is ["--journal-lock",var file])
+{
+    CallJournalConcurrencyChecks.LockFile(file);
+    return;
+}
+
+if (args is ["--journal-concurrency"] or ["--trial-recovery"] or ["--character-trial"] or ["--revisions"] or ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
 {
     var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
     try
     {
         Store.Initialize(temporary);
+        if (args[0]=="--journal-concurrency") await CallJournalConcurrencyChecks.Run(temporary,Check);
+        if (args[0]=="--character-trial") await CharacterTrialChecks.Run(temporary,Check);
+        if (args[0] is "--character-trial" or "--trial-recovery") await TrialRecoveryChecks.Run(temporary,Check);
+        if (args[0]=="--revisions") { await RevisionChecks.Run(temporary,Check); await RevisionCrash.Run(temporary,Check); }
         if (args[0]=="--schema") { SchemaChecks.Run(temporary,Check); await ChatIntegrityChecks.Upgrade(temporary,Check); }
         if (args[0] is "--online-chat" or "--preview-order") await ChatPreviewRaces.Run(temporary,Check);
         if (args[0]=="--online-chat") await OnlineChatChecks.Run(temporary,Check);
@@ -118,6 +134,10 @@ try
     await GatewayChecks.Run(profile, Check);
     await ExecutorChecks.Run(profile, Check);
     await CreationChecks.Run(profile, Check);
+    await CharacterTrialChecks.Run(profile,Check);
+    await TrialRecoveryChecks.Run(profile,Check);
+    await RevisionChecks.Run(profile,Check);
+    await RevisionCrash.Run(profile,Check);
     await ChatContextChecks.Run(profile,Check);
     await OnlineEstimateChecks.Run(profile,Check);
     await OnlineChatChecks.Run(profile,Check);
@@ -125,6 +145,7 @@ try
     await ChatChecks.Run(profile, Check);
     await ChatIntegrityChecks.Run(profile,Check);
     await ReceiptChecks.Run(profile,Check);
+    await CallJournalConcurrencyChecks.Run(profile,Check);
     await ChatRaces.Run(profile, Check);
     await OnlineChatRaces.Run(profile,Check);
     await CrashChecks.Run(profile, Check);

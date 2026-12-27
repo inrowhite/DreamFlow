@@ -201,14 +201,13 @@ static class ChatRaces
             "TP01 commit wins before stop, one result and one sequence increment");
         var obsolete=Start(first,"history");
         var waiting=await Hold("history",obsolete);
-        Writes.Run(p,db=>{
-            db.Entry(db.ChatMessages.Find(Read(obsolete).MessageId)!).Property(x=>x.Disabled).CurrentValue=true;
-            return true;
-        });
+        var history=chat.Page(first).Room;
+        var deletion=new ChatRevision(Key(),first,new(Read(obsolete).MessageId,1,history.History,history.Last));
+        chat.Revise(deletion with {Confirmation=chat.Impact(deletion).Confirmation});
         waiting.Resume.Set();
         await ChatChecks.Wait(engine,obsolete);
         check(Read(obsolete).State=="stale" && chat.Page(first).Room.History==1 &&
-            !chat.Page(first).Items.Any(m=>m.Id==Read(obsolete).MessageId),"TP01 history revision rejects pending result after simulated deletion");
+            !chat.Page(first).Items.Any(m=>m.Id==Read(obsolete).MessageId),"TP01 history revision rejects pending result after confirmed deletion");
 
         var independent=Start(parallel,"parallel");
         var sibling=Start(other,"unrelated");

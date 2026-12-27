@@ -12,6 +12,14 @@ public sealed record Setting(string Id, string Value);
 public sealed class Store(string file) : DbContext
 {
     public DbSet<Message> Messages => Set<Message>();
+    public DbSet<ChatRegeneration> ChatRegenerations => Set<ChatRegeneration>();
+    public DbSet<ChatChange> ChatChanges => Set<ChatChange>();
+    // 只为升级测试保留旧库读取路径。已升级的库若缺表必须报错。
+    bool? revisions;
+    internal bool HasRevisions => revisions??=Database.GetAppliedMigrations().Contains(ChatRevisionSchema.Id);
+    internal IQueryable<ChatVersion> CurrentVersions => HasRevisions
+        ? ChatVersions.Where(v=>ChatMessages.Any(m=>m.Id==v.MessageId && !m.Disabled) && !ChatChanges.Any(c=>c.MessageId==v.MessageId && c.Previous==v.Number))
+        : ChatVersions.Where(v=>v.Number==1);
     public DbSet<ChatPermit> ChatPermits => Set<ChatPermit>();
     public DbSet<ChatThread> ChatThreads => Set<ChatThread>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
@@ -77,6 +85,7 @@ public sealed class Store(string file) : DbContext
         CreationSchema.Configure(model);
         ChatSchema.Configure(model);
         OnlineChatSchema.Configure(model);
+        ChatRevisionSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

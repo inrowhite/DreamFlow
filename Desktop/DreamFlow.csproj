@@ -8,6 +8,7 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <EmbeddedResource Include="RegenerationProbe.js" LogicalName="DreamFlow.RegenerationProbe.js" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="DreamFlow.DreamFlow.ico" />
     <ProjectReference Include="../Core/Core.csproj" />
   </ItemGroup>

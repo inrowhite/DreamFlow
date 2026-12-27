@@ -32,7 +32,9 @@ static class CrashChecks
     {
         var p=new Profile(root);
         Store.Initialize(p);
+        if(stage=="recover")RevisionCrash.Cleanup(p);
         new Billing(p).Recover();
+        if(stage==RevisionCrash.Stage)await RevisionCrash.Child(p);
         if(stage=="preview3-archive")await Preview3Checks.Archive(p);
         if(stage==ChatHttpCrash.Stage)await ChatHttpCrash.Child(p);
         if(stage.StartsWith("online-chat-")) await ChatCrash.Child(p,stage[12..],true);

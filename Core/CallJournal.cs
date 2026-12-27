@@ -17,6 +17,79 @@ internal readonly record struct CallBody(BodyState State,string Text="")
     };
 }
 
+// 同一进程的执行器、页面和清理器按完整路径协调。登记锁只保护引用计数，
+// 等待文件和磁盘操作时不持有它。文件锁内不得访问数据库、等待传输或发通知。
+internal sealed class JournalAccess : IDisposable
+{
+    sealed class Entry
+    {
+        internal readonly ReaderWriterLockSlim Gate=new();
+        internal int Users;
+    }
+    static readonly Dictionary<string,Entry> Files=new(StringComparer.OrdinalIgnoreCase);
+    readonly string path;
+    readonly Entry entry;
+    readonly bool write;
+    bool held,disposed;
+
+    JournalAccess(string file,bool write)
+    {
+        path=Path.GetFullPath(file);
+        this.write=write;
+        lock(Files)
+        {
+            if(!Files.TryGetValue(path,out var current))Files.Add(path,current=new());
+            entry=current;
+            entry.Users++; // 等待者也持有引用，旧锁退出前不能为同一路径另建一把锁。
+        }
+    }
+
+    internal static JournalAccess Write(string path)
+    {
+        var access=new JournalAccess(path,true);
+        try
+        {
+            // 正常只等待当前短读写结束。异常停滞时在打开文件前退出，交由原故障路径处理。
+            if(!access.entry.Gate.TryEnterWriteLock(TimeSpan.FromSeconds(5)))
+                throw new IOException("临时正文仍在使用。");
+            access.held=true;
+            return access;
+        }
+        catch {access.Dispose();throw;}
+    }
+
+    internal static JournalAccess? TryRead(string path)
+    {
+        var access=new JournalAccess(path,false);
+        try
+        {
+            // Page 可能已持有 SQLite 快照。写入或清理排队时不等待，沿用暂不可读语义。
+            access.held=access.entry.Gate.TryEnterReadLock(0);
+            return access.held?access:null;
+        }
+        finally {if(!access.held)access.Dispose();}
+    }
+
+    public void Dispose()
+    {
+        if(disposed)return;
+        if(held)
+        {
+            if(write)entry.Gate.ExitWriteLock();
+            else entry.Gate.ExitReadLock();
+        }
+        lock(Files)
+        {
+            if(--entry.Users==0)
+            {
+                Files.Remove(path);
+                entry.Gate.Dispose();
+            }
+        }
+        disposed=true;
+    }
+}
+
 // 可丢弃的正文和必须保留的计量证据分开。文件名只从本地任务主键生成。
 internal static class CallJournal
 {
@@ -28,10 +101,14 @@ internal static class CallJournal
     internal static void Append(Profile profile,Guid task,string reply,int previous)
     {
         if (reply.Length==previous) return;
-        using var file=new FileStream(FileName(profile,task),previous==0?FileMode.CreateNew:FileMode.Append,FileAccess.Write,FileShare.None);
+        var path=FileName(profile,task);
+        var bytes=Encoding.UTF8.GetBytes(reply[previous..]);
+        using var access=JournalAccess.Write(path);
+        // 已经清理的文件不能被迟到的后续帧重新创建。
+        using var file=new FileStream(path,previous==0?FileMode.CreateNew:FileMode.Open,FileAccess.Write,FileShare.None);
         using var writer=new BinaryWriter(file);
         if (previous==0) writer.Write(task.ToByteArray());
-        var bytes=Encoding.UTF8.GetBytes(reply[previous..]);
+        else file.Seek(0,SeekOrigin.End);
         writer.Write(bytes.Length);
         writer.Write(bytes);
         file.Flush(true);
@@ -46,6 +123,8 @@ internal static class CallJournal
             return new(BodyState.Corrupt);
         try
         {
+            using var access=JournalAccess.TryRead(path);
+            if(access==null)return new(BodyState.Unavailable);
             using var file=File.OpenRead(path);
             if (File.GetLastWriteTimeUtc(file.SafeFileHandle)<DateTime.UtcNow.AddHours(-24))
                 return new(BodyState.Expired);
@@ -80,9 +159,15 @@ internal static class CallJournal
         { return new(BodyState.Unavailable); }
     }
 
-    internal static void Remove(string path)
+    internal static void Delete(string path,bool expiredOnly=false)
     {
-        try { File.Delete(path); }
+        using var access=JournalAccess.Write(path);
+        if(!expiredOnly || File.GetLastWriteTimeUtc(path)<DateTime.UtcNow.AddHours(-24))File.Delete(path);
+    }
+
+    internal static void Remove(string path,bool expiredOnly=false)
+    {
+        try { Delete(path,expiredOnly); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
@@ -92,11 +177,7 @@ internal static class CallJournal
         {
             var name=Path.GetFileNameWithoutExtension(path);
             if (name.Length!=38 || !Guid.TryParseExact(name[6..],"N",out _)) continue;
-            try
-            {
-                if (File.GetLastWriteTimeUtc(path)<DateTime.UtcNow.AddHours(-24)) Remove(path);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            Remove(path,expiredOnly:true);
         }
     }
 }

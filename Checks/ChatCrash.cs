@@ -78,14 +78,15 @@ static class ChatCrash
             }
         };
         var room=ChatChecks.Create(p,chat);
-        var command=ChatChecks.Say(chat,room,"测试重启");
+        ChatSend command;
         if(online)
         {
             var choice=new ChatChoice(room,ChatContextChecks.Provider(p));
             live.Ledger.Configure(new(Guid.Empty,"CNY",null,2,10,1,0));
             ChatContextChecks.Allow(chat,choice);
-            command=OnlineChatChecks.Draft(chat,choice,"测试重启").Send;
+            command=Preview3Checks.Input(chat,room,"测试重启",choice,out _);
         }
+        else command=ChatChecks.Say(chat,room,"测试重启");
         File.WriteAllText(Path.Combine(p.Root,"command"),JsonSerializer.Serialize(command));
         chat.Send(command);
         await Task.Delay(Timeout.Infinite);

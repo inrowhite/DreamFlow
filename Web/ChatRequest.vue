@@ -8,7 +8,7 @@ type Target={provider:string;model:string}
 type Grant={relation:string;history:boolean;environment:boolean;fragments:string[]}
 type Options={snapshot:string;target?:Target;source:string;service:string;address:string;problem?:string
   models:{target:Target;service:string}[];grant?:Grant;environment:string;available:{key:string;section:string;text:string}[]}
-type Preview={id:string;expires:string;address:string;payload:unknown;sequences:number[];omitted:number;materials:string[];excluded:string[]
+type Preview={id:string;expires:string;address:string;payload:unknown;sequences:number[];versions:number[];omitted:number;materials:string[];excluded:string[]
   quote:{request:{input:number;output:number};estimate:number;price:{accounting:string};needsConfirmation:boolean}}
 const props=defineProps<{room:Room;text:string;revision:number;retry?:Progress;locked:boolean}>()
 const emit=defineEmits<{settings:[];ready:[id?:string];cancelRetry:[]}>()
@@ -54,7 +54,7 @@ function schedule(){
   timer=window.setTimeout(async()=>{
     try{
       const data:Preview=await api('chat/preview',{choice:choice.value,text:props.retry?'':props.text,
-        revision:props.revision,retry:props.retry?.id,stream:stream.value})
+        revision:props.revision,rewrite:props.retry?.rewrite,retry:props.retry?.rewrite?undefined:props.retry?.id,stream:stream.value})
       if(seq!==ticket)return
       preview.value=data
       emit('ready',data.id)
@@ -100,10 +100,10 @@ defineExpose({load,sent,open:()=>dialog.value?.showModal()})
     <button data-request aria-label="核对在线模型、资料和本轮费用" @click="dialog?.showModal()" :title="options?.address">
       <SlidersHorizontal/><b>{{options?.service}} {{modelName}}</b>
       <span>{{options?.source}} · {{room.me}}</span>
-      <strong v-if="preview" data-estimate>{{retry?'重试 · ':''}}约 {{preview.quote.request.input}} → ≤ {{preview.quote.request.output}} Token · {{preview.quote.estimate}} {{preview.quote.price.accounting}}</strong>
+      <strong v-if="preview" data-estimate>{{retry?.rewrite?'重生成 · ':retry?'重试 · ':''}}约 {{preview.quote.request.input}} → ≤ {{preview.quote.request.output}} Token · {{preview.quote.estimate}} {{preview.quote.price.accounting}}</strong>
       <strong v-else>{{error || options?.problem || (loading?'正在核对…':options?.grant?'已授权 · 模拟记录不发送':'核对资料与服务')}}</strong>
     </button>
-    <button v-if="retry" @click="emit('cancelRetry')">取消重试</button>
+    <button v-if="retry" @click="emit('cancelRetry')">取消{{retry.rewrite?'重生成':'重试'}}</button>
   </div>
   <dialog ref="dialog" class="request-sheet" aria-label="在线私聊请求">
     <div class="row"><h2>本轮在线请求</h2><button @click="emit('settings')">模型与预算设置</button>
@@ -138,7 +138,7 @@ defineExpose({load,sent,open:()=>dialog.value?.showModal()})
         <h3>实际发送内容</h3>
         <p>POST {{preview.address}}</p>
         <p>{{preview.materials.join(' · ')}}</p>
-        <p>在线历史序号 {{preview.sequences.join('、')||'无'}}，排除 {{preview.omitted}} 条。{{preview.excluded.join('')}}</p>
+        <p>在线历史序号 {{preview.sequences.map((n,i)=>n+'（第'+preview!.versions[i]+'版）').join('、')||'无'}}，排除 {{preview.omitted}} 条。{{preview.excluded.join('')}}</p>
         <p>预计输入 {{preview.quote.request.input}} Token · 最大输出 {{preview.quote.request.output}} Token · 预留 {{preview.quote.estimate}} {{preview.quote.price.accounting}}</p>
         <p>输入按 UTF-8 字节数和协议开销估算，实际用量以服务回传为准。</p>
         <pre>{{JSON.stringify(preview.payload,null,2)}}</pre>

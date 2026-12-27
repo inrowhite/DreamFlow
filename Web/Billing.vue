@@ -21,6 +21,7 @@ const url=props.online?'online/billing':'billing'
 function usageLabel(r:Entry){
   if(r.details.origin?.owner.purpose==='OnlineChat')return '在线 · 人物私聊'
   if(r.details.origin?.owner.purpose==='LocalChat')return '模拟 · 人物私聊'
+  if(r.details.origin?.owner.purpose==='CharacterTrial')return (props.online?'在线':'模拟')+' · 人物临时试聊'
   const purpose=r.details.origin?.owner.purpose as Purpose
   if(Object.hasOwn(purposes,purpose))return (props.online?'在线':'模拟')+' · '+purposes[purpose]
   return props.online?(r.details.quote.request.test?'TP-03 '+r.details.quote.request.test:'在线试聊'):

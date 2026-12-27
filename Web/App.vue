@@ -77,7 +77,7 @@ window.addEventListener('keydown', e => {
   if (e.isComposing || !loaded.value) return
   const k = e.key.toLowerCase()
   tabbing.value=k==='tab'
-  if (document.querySelector('main dialog[open]')) return
+  if (document.querySelector('main dialog[open],dialog.character-trial[open]')) return
   if (popup.value) {
     if (k==='escape') popup.value=''
     else if (k==='tab') dialog.value?.querySelector('button')?.focus()
