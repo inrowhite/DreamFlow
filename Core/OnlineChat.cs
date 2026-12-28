@@ -21,7 +21,7 @@ public sealed partial class PrivateChat
     public Guid ApproveCost(ChatCost approval)
     {
         using var db=new Store(profile.Database);
-        using var tx=db.Database.BeginTransaction();
+        using var tx=db.ReadSnapshot();
         var prepared=Review(db,approval.Preview);
         var q=prepared.Plan.Quote;
         if(!q.NeedsConfirmation || q.Estimate!=approval.Estimate || q.BudgetRevision!=approval.Budget)throw Changed();
@@ -131,8 +131,10 @@ public sealed partial class PrivateChat
         return result;
     }
 
-    static string OnlineNotice(ModelCall call)
+    static string OnlineNotice(ModelCall call,Charge? charge)
     {
+        if(charge is {State:"settled",Tokens.Manual:true})
+            return "本轮在线回复未完成，费用已手动核对。未自动重发。";
         if(call.Receipt!=null)
         {
             try

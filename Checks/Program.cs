@@ -8,6 +8,53 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if(args is ["--long-chat"])
+{
+    await ChatQuality.LongChat(Check);
+    return;
+}
+
+if(args is ["--chat-quality-cold"])
+{
+    ChatQuality.Cold();
+    return;
+}
+
+if(args is ["--chat-quality", ..])
+{
+    if(args.Length>2)throw new ArgumentException("可指定一组 B2-01 至 B2-10。");
+    await ChatQuality.Run(Check,args.ElementAtOrDefault(1));
+    return;
+}
+
+if(args is ["--receipt-r2"] or ["--receipt-r2",_])
+{
+    var sample=new Profile(Directory.CreateTempSubdirectory("DreamFlow-receipt-r2-").FullName);
+    try { await SqliteReceiptChecks.Manual(sample,Check,args.ElementAtOrDefault(1)); }
+    finally { Directory.Delete(sample.Root,true); }
+    return;
+}
+
+if(args is ["--receipt-r1-child",var r1Root,var action])
+{
+    await SqliteReceiptChecks.RevisionChild(new(r1Root),action);
+    return;
+}
+
+if(args is ["--receipt-r1"] or ["--receipt-r1",_])
+{
+    var sample=new Profile(Directory.CreateTempSubdirectory("DreamFlow-receipt-r1-").FullName);
+    try { await SqliteReceiptChecks.Revision(sample,Check,args.ElementAtOrDefault(1)); }
+    finally { Directory.Delete(sample.Root,true); }
+    return;
+}
+
+if(args is ["--sqlite-child",var sqliteRoot,var point])
+{
+    await SqliteReceiptChecks.Child(new(sqliteRoot),point);
+    return;
+}
+
 if(args is ["--v15",var samples])
 {
     await Preview3Checks.UpgradeFixtures(samples,Check);
@@ -32,12 +79,13 @@ if(args is ["--journal-lock",var file])
     return;
 }
 
-if (args is ["--journal-concurrency"] or ["--trial-recovery"] or ["--character-trial"] or ["--revisions"] or ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
+if (args is ["--sqlite-receipts"] or ["--journal-concurrency"] or ["--trial-recovery"] or ["--character-trial"] or ["--revisions"] or ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
 {
     var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
     try
     {
         Store.Initialize(temporary);
+        if (args[0]=="--sqlite-receipts") await SqliteReceiptChecks.Run(temporary,Check);
         if (args[0]=="--journal-concurrency") await CallJournalConcurrencyChecks.Run(temporary,Check);
         if (args[0]=="--character-trial") await CharacterTrialChecks.Run(temporary,Check);
         if (args[0] is "--character-trial" or "--trial-recovery") await TrialRecoveryChecks.Run(temporary,Check);
@@ -146,8 +194,12 @@ try
     await ChatIntegrityChecks.Run(profile,Check);
     await ReceiptChecks.Run(profile,Check);
     await CallJournalConcurrencyChecks.Run(profile,Check);
+    await SqliteReceiptChecks.Run(profile,Check);
+    await SqliteReceiptChecks.Revision(profile,Check);
+    await SqliteReceiptChecks.Manual(profile,Check);
     await ChatRaces.Run(profile, Check);
     await OnlineChatRaces.Run(profile,Check);
+    await ChatQuality.Run(Check);
     await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };

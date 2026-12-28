@@ -11,6 +11,29 @@ public sealed record Setting(string Id, string Value);
 
 public sealed class Store(string file) : DbContext
 {
+    // 默认事务立即申请 SQLite 写锁。纯查询只在第一次 SELECT 固定 WAL 视图。
+    // UseTransaction 不拥有外部事务，先解除 EF 绑定，再释放原生事务和连接。
+    internal IDisposable ReadSnapshot()
+    {
+        Database.OpenConnection();
+        try
+        {
+            var tx=((SqliteConnection)Database.GetDbConnection()).BeginTransaction(deferred:true);
+            try { return new Snapshot(this,tx,Database.UseTransaction(tx)!); }
+            catch { tx.Dispose(); throw; }
+        }
+        catch { Database.CloseConnection(); throw; }
+    }
+
+    sealed class Snapshot(Store db,SqliteTransaction tx,IDisposable binding) : IDisposable
+    {
+        public void Dispose()
+        {
+            try { binding.Dispose(); }
+            finally { try { tx.Dispose(); } finally { db.Database.CloseConnection(); } }
+        }
+    }
+
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<ChatRegeneration> ChatRegenerations => Set<ChatRegeneration>();
     public DbSet<ChatChange> ChatChanges => Set<ChatChange>();

@@ -35,18 +35,18 @@ public sealed partial class CreationStudio
     public CreationStatus[] Results(Guid id)
     {
         using var db=new Store(profile.Database);
-        using var snapshot=db.Database.BeginTransaction();
+        using var snapshot=db.ReadSnapshot();
         var m=Content(Draft(db,id));
         var list=new List<CreationStatus>();
         foreach(var job in db.CreationJobs.Where(j=>j.DraftId==id).ToArray())
         {
             var call=db.ModelCalls.Find(job.Id)!;
-            var result=Engine(call).Store.Read(job.Id);
+            var result=Engine(call).Store.Read(db,job.Id);
             var charge=result.Charge;
             var quote=charge.Details.Quote;
             var c=Contract(job);
             bool paths=c.Input.Purpose==CallPurpose.Directions;
-            string notice=result.Receipt?.Notice??"";
+            string notice=Engine(call).InterruptedCall(call)?ModelCallExecutor.Interrupted:result.Receipt?.Notice??"";
             var items=new List<Suggestion>();
             var accepted=Accepted(job);
             bool history=paths && call.ResultState=="applied";

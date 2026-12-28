@@ -204,11 +204,13 @@ public sealed class CharacterTrials
         if(call==null || CallStore.NeedsReview(db,call.Id))return Missing();
         try
         {
-            var result=Engine(key).Store.Read(call.Id);
+            var result=Engine(key).Store.Read(db,call.Id);
             if(result.Charge.Details.Origin?.Owner is not {Purpose:CallPurpose.CharacterTrial} owner ||
                 owner.ObjectId!=key.Card || owner.ObjectRevision!=key.Revision ||
                 owner.Selection!=CallPlan.Hash(new {entry.Scope,entry.Text,entry.Operation}))return Missing();
             var busy=result.Task.Stage!="finished";
+            if(busy && Engine(key).InterruptedCall(call))
+                return new(entry.Text,"","waiting",ModelCallExecutor.Interrupted,result.Charge.State,entry.Operation);
             var state=busy?"waiting":result.Task.ResultState=="candidate"?"complete":"failed";
             var notice=busy?"正在生成…":state=="complete"?"":result.Body.State!=BodyState.Available?
                 result.Body.Notice:result.Receipt?.Notice??"结果不可用，请核对流水。";
@@ -222,12 +224,15 @@ public sealed class CharacterTrials
         lock(gate)
         {
             using var db=new Store(profile.Database);
+            using var snapshot=db.ReadSnapshot();
             var s=Load(db,key);
             var models=db.Providers.AsNoTracking().AsEnumerable().SelectMany(row=>{
                 var spec=ModelCatalog.Decode(row);
                 return spec.Models.Select(m=>new ChatModel(new(row.Id,m.ModelId),spec.Name));
             }).ToArray();
-            return new(s.Version,s.Created.AddHours(24),s.Draft,s.Entries.Select(e=>Part(db,key,e)).ToArray(),
+            var parts=s.Entries.Select(e=>Part(db,key,e)).ToArray();
+            if(clock()>=s.Created.AddHours(24))throw Changed();
+            return new(s.Version,s.Created.AddHours(24),s.Draft,parts,
                 models,Materials(db,key,target),s.RolledBack);
         }
     }
@@ -287,6 +292,7 @@ public sealed class CharacterTrials
             var key=query.Input.Key;
             previews.Remove(key);
             using var db=new Store(profile.Database);
+            using var snapshot=db.ReadSnapshot();
             var s=Load(db,key);
             if(s.Version!=query.Input.Version || query.Input.Text!=s.Draft)throw Changed();
             var history=new List<ChatLine>();

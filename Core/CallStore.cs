@@ -89,7 +89,7 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         return (row,true);
     });
 
-    internal void Dispatch(Guid task,CallPlan plan,CancellationToken token) => Writes.Run(profile,db=>
+    internal ReceiptJournal Dispatch(Guid task,CallPlan plan,CancellationToken token) => Writes.Run(profile,db=>
     {
         var row=Load(db,task);
         if (row.Stage!="reserved" || row.Digest!=plan.Digest) throw new CatalogError("不能重复发送。");
@@ -98,10 +98,11 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         ledger.Recheck(db,charge);
         token.ThrowIfCancellationRequested();
         ledger.Dispatch(db,row.ChargeId);
-        return Update(db,row,row with {Stage="sent",Sent=DateTimeOffset.UtcNow});
+        var sent=Update(db,row,row with {Stage="sent",Sent=DateTimeOffset.UtcNow});
+        return new ReceiptJournal(db,profile,sent,charge,dispatch:true);
     });
 
-    internal ModelCall Record(Guid task,CallReceipt receipt) => Writes.Run(profile,db=>
+    internal ModelCall Record(Guid task,CallReceipt receipt,ReceiptJournal? journal=null) => Writes.Run(profile,db=>
     {
         var row=Load(db,task);
         var data=JsonSerializer.Serialize(receipt);
@@ -111,7 +112,13 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             ledger.Release(db,row.ChargeId);
             return Update(db,row,row with {Stage="finished",ResultState="draft",Receipt=data,Ended=DateTimeOffset.UtcNow});
         }
-        if (row.Stage=="sent") return Update(db,row,row with {Stage="received",Receipt=data});
+        if (row.Stage=="sent")
+        {
+            var charge=ChargeFor(db,row);
+            if(charge.State!="sent")throw new InvalidDataException("外发流水状态不匹配。");
+            journal?.Verify(new(db,profile,row,charge));
+            return Update(db,row,row with {Stage="received",Receipt=data});
+        }
         if (row.Receipt!=data) throw new CatalogError("收件已完成，不能替换结果。");
         return row;
     });
@@ -131,6 +138,19 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
     static readonly JsonSerializerOptions ReceiptOptions=new() {RespectRequiredConstructorParameters=true};
     static CallReceipt? Decode(ModelCall row) => row.Receipt==null ? null :
         JsonSerializer.Deserialize<CallReceipt>(row.Receipt,ReceiptOptions) ?? throw new JsonException();
+
+    // 事务抛出异常后必须另开连接读取实际阶段。只补尚未完成的本地事务。
+    internal ModelCall ReadBack(Guid task,CallReceipt receipt)
+    {
+        using var db=new Store(profile.Database);
+        using var snapshot=db.ReadSnapshot();
+        var row=Load(db,task);
+        var charge=ChargeFor(db,row);
+        var saved=Decode(row);
+        if(saved!=null && saved!=receipt)throw new InvalidDataException("收件已经变化。");
+        CheckMeter(charge,saved);
+        return row;
+    }
 
     static bool Current(Store db,Charge charge) =>
         CallPlan.Current(db,charge.Details.Origin!.Owner,charge.Details.Quote) &&
@@ -190,6 +210,12 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
     internal CallResult Read(Guid task)
     {
         using var db=new Store(profile.Database);
+        using var snapshot=db.ReadSnapshot();
+        return Read(db,task);
+    }
+
+    internal CallResult Read(Store db,Guid task)
+    {
         var row=Load(db,task);
         var body=Inspect(row,out var receipt);
         // 查询不写库。临时占用只改变本次展示，恢复读取后仍能采纳。
@@ -218,7 +244,8 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
     {
         CallJournal.Clean(profile);
         using var db=new Store(profile.Database);
-        var tasks=db.ModelCalls.AsNoTracking().Where(c=>(c.Stage!="finished" || c.ResultState=="candidate") &&
+        var pending=ReceiptJournal.Pending(profile);
+        var tasks=db.ModelCalls.AsNoTracking().Where(c=>(c.Stage!="finished" || c.ResultState=="candidate" || pending.Contains(c.Id)) &&
             (c.OnlineChargeId!=null)==online).ToArray();
         foreach (var row in tasks)
         {
@@ -232,21 +259,50 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
                     row.Stage=="received" && charge.State is not ("sent" or "settled" or "pending") ||
                     row.Stage is "finished" or "accounted" && charge.State is not ("settled" or "pending"))
                     throw new InvalidDataException("任务阶段和流水状态不匹配。");
+                var journal=new ReceiptJournal(db,profile,row,charge);
+                ReceiptJournal.Evidence? evidence;
+                try {evidence=journal.Read();}
+                catch(Exception e) when(ReceiptJournal.StorageError(e))
+                {
+                    // 已发布的计量可能只是被占用。保留 sent 和原预留，不能先写成未知。
+                    if(row.Stage=="sent")continue;
+                    evidence=null;
+                }
+                if(evidence!=null && row.Stage!="sent")
+                {
+                    if(Decode(row) is not {} stored || !evidence.Matches(stored))
+                        throw new InvalidDataException("收件证据冲突。");
+                    // ChargeFor 已核对来源、报价与实付。手动结算只补流水，不改写原先
+                    // 根据暂定凭据恢复的无用量收件。仅接受能从原证据完整重建的这一份。
+                    if(charge.Tokens is {Manual:true} manual &&
+                        !(online && evidence.Unconfirmed() && stored==evidence.Receipt() &&
+                          row is {Stage:"accounted"} or {Stage:"finished",ResultState:"draft"} &&
+                          charge.State=="settled" && charge.Outcome==stored.Outcome &&
+                          charge.DurationMs>=0 && manual.Reasoning==null))
+                        throw new InvalidDataException("手动核对与收件证据冲突。");
+                }
                 if (row.Stage=="finished")
                 {
-                    CheckCandidate(row,charge);
+                    if(row.ResultState=="candidate")CheckCandidate(row,charge);
+                    if(evidence!=null)
+                    {
+                        CheckMeter(charge,Decode(row));
+                        journal.Retire(Decode(row)!);
+                    }
                     continue;
                 }
-                var body=Inspect(row,out var receipt);
+                var receipt=Decode(row);
                 if (row.Stage is "reserved" or "sent")
                 {
-                    receipt=new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
-                        null,null,CallJournal.Hash(body.Text));
-                    Record(row.Id,receipt);
+                    receipt=evidence?.Receipt() ?? new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
+                        null,null,CallJournal.Hash(Inspect(row,out _).Text));
+                    Record(row.Id,receipt,evidence==null?null:journal);
                 }
                 if (receipt==null) throw new InvalidDataException("任务收件缺失。");
                 Account(row.Id);
+                var body=CallJournal.Read(CallJournal.FileName(profile,row.Id),row.Id,receipt);
                 Complete(row.Id,receipt,body.State);
+                if(evidence!=null)journal.Retire(receipt);
             }
             catch (Exception e) when (IsDataError(e))
             {

@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Update="sample.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="chat-quality.v1.json" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="../Core/Core.csproj" />
   </ItemGroup>
 </Project>

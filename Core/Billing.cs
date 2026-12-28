@@ -311,7 +311,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
 
     public Charge Finish(Guid id,string outcome,Meter? usage) => Standalone(id,db=>Finish(db,id,outcome,usage));
 
-    static bool Valid(Meter usage) => usage.Input is >=0 and <=100000000 && usage.Output is >=0 and <=100000000 &&
+    internal static bool Valid(Meter usage) => usage.Input is >=0 and <=100000000 && usage.Output is >=0 and <=100000000 &&
         !(usage.Cached<0 || usage.Cached>usage.Input);
 
     internal Charge Finish(Store db,Guid id, string outcome, Meter? usage) => Change(db,id, row =>

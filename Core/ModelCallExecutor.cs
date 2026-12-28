@@ -71,6 +71,16 @@ public sealed class ModelCallExecutor : IDisposable
         lock(sync) return active.TryGetValue(id,out var job)?job.Handle.Finished:Task.CompletedTask;
     }
 
+    internal const string Interrupted="本机收件或结算中断，用量可能未保存。请检查磁盘并重启核对流水，勿重复发送。";
+
+    // 查询可能位于写事务内。Submit 先取 sync 再进写事务，此处绝不反向等待。
+    internal bool InterruptedCall(ModelCall row)
+    {
+        if(row.Stage=="finished" || !Monitor.TryEnter(sync))return false;
+        try {return !active.ContainsKey(row.Id);}
+        finally {Monitor.Exit(sync);}
+    }
+
     internal void Stop(Guid id)
     {
         lock (sync) if (active.TryGetValue(id,out var job)) job.Stop.Cancel();
@@ -99,6 +109,7 @@ public sealed class ModelCallExecutor : IDisposable
         bool writeFailed=false;
         long checkpoint=0;
         Meter? usage=null;
+        ReceiptJournal? journal=null;
         string? providerId=null;
         bool acquired=false;
         string outcome,notice;
@@ -151,7 +162,7 @@ public sealed class ModelCallExecutor : IDisposable
             await slots.WaitAsync(stop);
             acquired=true;
             ValidateConnection(request);
-            Store.Dispatch(id,plan,stop);
+            journal=Store.Dispatch(id,plan,stop);
             Publish(new(id,"sent",""));
             limit.CancelAfter(timeout);
             bool done=false;
@@ -160,7 +171,12 @@ public sealed class ModelCallExecutor : IDisposable
             await foreach (var part in source.Read(request,limit.Token).WithCancellation(limit.Token))
             {
                 providerId??=part.ProviderRequestId;
-                usage=part.Usage ?? usage;
+                if(part.Usage is {} reported && ReceiptJournal.Reliable(reported) && usage!=reported)
+                {
+                    // 先保存可核对的计量。此时流可能尚未结束，只能证明上次确认的正文前缀。
+                    usage=reported;
+                    journal.Observe(reported,CallJournal.Hash(reply.ToString(0,saved)),saved,request.Stream);
+                }
                 limit.Token.ThrowIfCancellationRequested();
                 if (Online && request.Stream) limit.CancelAfter(timeout);
                 if (part.Text.Length>CallJournal.MaxChars-reply.Length)
@@ -205,22 +221,52 @@ public sealed class ModelCallExecutor : IDisposable
             notice="临时试聊已到期，未保留正文。请按流水核对费用。";
             saved=0;
         }
-        var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result),writeFailed?saved:null);
+        var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result),writeFailed?saved:null)
+            {FirstProof=journal?.FirstProof};
+        int retries=0;
+        async Task<ModelCall> Persist(Func<ModelCall> write,string stage)
+        {
+            while(true)
+            {
+                try {return write();}
+                catch(Exception e) when(e is SqliteException or DbUpdateException or IOException)
+                {
+                    var actual=Store.ReadBack(id,receipt);
+                    if(actual.Stage!=stage && actual.Receipt!=null)return actual;
+                    // 全流程只补一次 BUSY/LOCKED，沿用每次 2 秒的提供程序上限。此时已退出 Writes.Gate。
+                    if(actual.Stage!=stage || e.GetBaseException() is not SqliteException {SqliteErrorCode:5 or 6} || retries!=0)throw;
+                    retries++;
+                    await Task.Delay(100);
+                }
+            }
+        }
         try
         {
-            var row=Store.Record(id,receipt);
+            if(usage!=null)journal!.Save(usage,true,outcome,receipt.BodyHash,receipt.SavedChars);
+            var row=await Persist(()=>Store.Record(id,receipt,journal),journal==null?"reserved":"sent");
             if (row.Stage=="received")
             {
                 Publish(new(id,"received",result,receipt));
-                Store.Account(id);
+                row=await Persist(()=>Store.Account(id),"received");
+            }
+            if(row.Stage=="accounted")
+            {
                 Publish(new(id,"accounted",result,receipt));
-                row=Store.Complete(id,receipt);
+                row=await Persist(()=>Store.Complete(id,receipt),"accounted");
+            }
+            if(usage!=null)
+            {
+                try { journal!.Retire(receipt); }
+                catch(Exception e) when(e is InvalidDataException or JsonException)
+                {
+                    // 本机异常副本不否定已提交的数据库收件。保留原文件，启动按任务逐笔隔离。
+                }
             }
             Publish(new(id,"finished",result,receipt,row.ResultState));
         }
-        catch (Exception e) when (e is SqliteException or DbUpdateException or IOException or CatalogError)
+        catch (Exception e) when (e is SqliteException or DbUpdateException or IOException || CallStore.IsDataError(e))
         {
-            Publish(new(id,"interrupted",result,receipt with {Notice="本机收件或结算中断，请重启核对流水，勿重复发送。"}));
+            Publish(new(id,"interrupted",result,receipt with {Notice=Interrupted}));
             throw;
         }
         finally { await Signal(); }

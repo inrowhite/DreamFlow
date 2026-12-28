@@ -15,7 +15,12 @@ public record CallOwner(CallPurpose Purpose,string AgentId,Guid AgentRevision,st
     Guid? ObjectId=null,ProfileSource? Source=null,Guid? ObjectRevision=null);
 public record CallOrigin(Guid OperationId,Guid TaskId,Guid AttemptId,Guid ResultId,CallOwner Owner,string Approval);
 internal record CallReceipt(string Outcome,string Notice,Meter? Usage,string? ProviderRequestId,string BodyHash,
-    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? SavedChars=null);
+    [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? SavedChars=null)
+{
+    // 只有可修正流需要记住首份暂定凭据的摘要，以识别清理失败或迟到重现的旧副本。
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public string? FirstProof {get;init;}
+}
 internal record CallEvent(Guid TaskId,string Stage,string Reply,CallReceipt? Receipt=null,string ResultState="waiting");
 internal record CallResult(ModelCall Task, Charge Charge, CallReceipt? Receipt, CallBody Body)
 {

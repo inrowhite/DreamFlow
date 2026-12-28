@@ -3,6 +3,9 @@ Push-Location $PSScriptRoot
 try {
     $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
     $target = Join-Path $PWD "artifacts/DreamFlow-$version-win-x64"
+    if (Test-Path -LiteralPath "$target.zip") {
+        throw '已存在同版本 ZIP，请从独立新副本打包，保留原包。'
+    }
     $stage = Join-Path $PWD "artifacts/$([guid]::NewGuid().ToString('N'))/DreamFlow-$version-win-x64"
     npm.cmd --prefix Web run build
     if ($LASTEXITCODE) { throw '前端构建失败' }
@@ -19,7 +22,7 @@ try {
         throw "便携版启动验证失败，退出码 $($process.ExitCode)。详见 $report 和 $errors"
     }
     Write-Output "便携版启动验证通过，报告位于 $report"
-    Compress-Archive -Path $stage -DestinationPath "$target.zip" -Force
+    Compress-Archive -Path $stage -DestinationPath "$target.zip"
     Get-FileHash "$target.zip"
 }
 finally { Pop-Location }

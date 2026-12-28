@@ -60,7 +60,7 @@ public sealed partial class PrivateChat
     public ChatRecord Record(Guid id,Guid message)
     {
         using var db=new Store(profile.Database);
-        using var tx=db.Database.BeginTransaction();
+        using var tx=db.ReadSnapshot();
         var room=Room(db,id);
         if(db.ChatMessages.Find(message) is not {} m || m.ConversationId!=room.Id ||
             db.Instances.Find(room.UserId)?.Control!="user")throw Changed();
@@ -108,7 +108,7 @@ public sealed partial class PrivateChat
     public ChatImpact Impact(ChatRevision edit)
     {
         using var db=new Store(profile.Database);
-        using var tx=db.Database.BeginTransaction();
+        using var tx=db.ReadSnapshot();
         return Inspect(db,edit,out _,out _);
     }
 

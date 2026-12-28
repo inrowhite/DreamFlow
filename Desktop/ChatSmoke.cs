@@ -620,12 +620,22 @@ static class ChatSmoke
         await expect("!!el('[data-chat-stop]')","chat second conversation in flight");
         await Js("writeChat('草稿乙');selectChat('清霜')");
         await expect("input()?.value==='草稿甲' && messages()===4","chat switch during stream");
+        ChatThread interruptRoom;
+        using(var state=new Store(profile.Database))
+            interruptRoom=state.ChatThreads.Single(t=>t.Label=="清霜");
         await Js("writeChat('下雨了。')");
         await Js("tap('[data-send-chat]')");
         await expect("!!el('[data-chat-partial]')","chat streaming fragment");
         await Js("writeChat('明天还要出门吗？')");
+        var interruptClock=System.Diagnostics.Stopwatch.StartNew();
         await Js("tap('[data-send-chat]')");
-        await expect("messages()===7 && !el('[data-chat-state]') && el('.transcript').innerText.includes('还没定下来')","chat interrupt and commit latest");
+        try { await InterruptSmoke.Verify(profile,interruptRoom,interruptClock,expect); }
+        catch(Exception error)
+        {
+            Console.Error.WriteLine($"FAIL interrupt {interruptClock.ElapsedMilliseconds}ms {error.GetType().Name}");
+            await Capture("interrupt-failure");
+            throw;
+        }
         await expect("!!el('[data-unread]')","off-screen reply is unread");
         await Js("selectChat('阿舟')");
         await expect("messages()===2 && input()?.value==='草稿乙' && !el('[data-portrait]')","chat switch isolated reply and draft");

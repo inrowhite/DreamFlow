@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup Condition="'$(Version)' == '0.1.0-alpha.4-preview.4'">
-    <DefineConstants>$(DefineConstants);ALPHA4_PREVIEW4</DefineConstants>
+  <PropertyGroup Condition="'$(Version)' == '0.1.0-alpha.4-preview.5'">
+    <DefineConstants>$(DefineConstants);ALPHA4_PREVIEW5</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Checks" />

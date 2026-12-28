@@ -100,7 +100,7 @@ public sealed class ModelGateway : IDisposable
                 throw new JsonException();
         }
         catch (JsonException) { turn=null; File.Move(path,path+".invalid",true); return; }
-        if (turn==null || DateTimeOffset.UtcNow-turn.Started>TimeSpan.FromHours(24))
+        if (turn==null || DateTimeOffset.UtcNow-turn.Started>=TimeSpan.FromHours(24))
         { File.Delete(path); turn=null; return; }
         using var db=new Store(profile.Database);
         if (turn.TaskId is Guid key && CallStore.NeedsReview(db,key)) { turn=null; return; }
@@ -114,11 +114,32 @@ public sealed class ModelGateway : IDisposable
             var origin=charge.Details.Origin;
             if (origin?.TaskId!=task || origin.Owner==null || origin.Owner.AgentId!=turn.AgentId || origin.Owner.AgentRevision!=turn.AgentRevision ||
                 origin.Owner.Purpose is not (CallPurpose.Trial or CallPurpose.Compatibility)) { turn=null; return; }
-            if (turn.State is "reserved" or "running" or "received")
+            // 第一批旧候选曾把尚未取得收件的视图写成这一种草稿。
+            // 只允许按同一任务的独立成功证据纠正，其他终态草稿保持原样。
+            bool priorUnknown=turn is {State:"draft",Outcome:"结果不明",Usage:null,Notice:"结果无效或配置已变化，仅保留草稿。"};
+            if (priorUnknown || turn.State is "reserved" or "running" or "received")
             {
-                var result=executor.Store.Read(task);
+                var result=executor.Store.Read(db,task);
+                if(result.Charge.Id!=turn.Id || turn.Test!=charge.Details.Quote.Request.Test ||
+                    (turn.Test==null)!=(origin.Owner.Purpose==CallPurpose.Trial))
+                {turn=null;return;}
+                if(result.Task.Stage!="finished")
+                {
+                    // 不写回这个临时视图。解除占用后启动恢复仍读取原入口和起始时间。
+                    turn=turn with {State="draft",Reply="",Usage=null,Outcome="结果不明",
+                        Notice="收件暂时无法核对，请解除占用并完全退出后重启核对，勿重复发送。"};
+                    return;
+                }
                 var receipt=result.Receipt;
-                bool complete=result.Task.ResultState=="candidate" && result.Reply.Length>0;
+                bool complete=result.Task.ResultState=="candidate" && result.Body.State==BodyState.Available &&
+                    receipt?.Outcome=="成功" && Valid(turn with {Reply=result.Reply}) &&
+                    Matches(db,turn) && CallPlan.Current(db,origin.Owner,charge.Details.Quote);
+                if(priorUnknown)
+                {
+                    if(complete && (turn.Reply.Length>0 && turn.Reply!=result.Reply ||
+                        receipt?.Usage==null || charge.State!="settled" || charge.Tokens!=receipt.Usage))return;
+                    if(!complete && result.Body.State!=BodyState.Unavailable)return;
+                }
                 var restored=Project(turn,result.Reply,receipt,complete);
                 if (result.Body.State==BodyState.Unavailable)
                 {

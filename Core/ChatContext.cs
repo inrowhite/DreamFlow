@@ -85,7 +85,7 @@ public sealed partial class PrivateChat
     public ChatOptions Options(ChatChoice choice)
     {
         using var db=new Store(profile.Database);
-        using var tx=db.Database.BeginTransaction();
+        using var tx=db.ReadSnapshot();
         return Resolve(db,Room(db,choice.ConversationId,true),choice).View;
     }
 
@@ -271,7 +271,7 @@ public sealed partial class PrivateChat
         }
         PreparedChat item;
         using(var db=new Store(profile.Database))
-        using(var tx=db.Database.BeginTransaction())
+        using(var tx=db.ReadSnapshot())
         {
             var room=Room(db,query.Choice.ConversationId,true);
             var last=db.ConversationScopes.Find(room.Id)!.LastSequence;

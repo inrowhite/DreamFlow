@@ -40,9 +40,11 @@ public static class CompletionReader
             var choice=json.GetProperty("choices")[0];
             var message=choice.GetProperty("message");
             var text=message.TryGetProperty("content",out var content)?content.GetString()??"":"";
-            yield return new(text,null,false);
+            // 整包先一起通过传输层的敏感回显检查，再由执行器先存计量、后追加正文。
+            var reportedUsage=Usage(json);
+            yield return new(text,reportedUsage,false);
             var finish=choice.GetProperty("finish_reason").GetString();
-            yield return new("",Usage(json),true,finish!="stop",finish=="length");
+            yield return new("",reportedUsage,true,finish!="stop",finish=="length");
             yield break;
         }
         Meter? usage=null;

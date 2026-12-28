@@ -113,7 +113,7 @@ public sealed partial class PrivateChat
     public ChatStatus Status(ChatSend command)
     {
         using var db=new Store(profile.Database);
-        using var snapshot=db.Database.BeginTransaction();
+        using var snapshot=db.ReadSnapshot();
         var op=db.ChatOperations.Find(command.OperationId);
         if(op==null)return new("unknown");
         if(op.Digest!=CallPlan.Hash(command))return new("rejected");
@@ -363,11 +363,13 @@ public sealed partial class PrivateChat
         var call=turn.TaskId is Guid task?db.ModelCalls.Find(task):null;
         var charge=call==null?null:db.Charges(turn.Mode=="online").Find(call.ChargeId);
         var state=visible?turn.State:"stale";
+        if(call!=null && Executor(turn.Mode).InterruptedCall(call))
+            return new(turn.Id,turn.MessageId,state,"",ModelCallExecutor.Interrupted,charge?.State,false,turn.Mode);
         var text="";
         if(visible && state!="stale" && call!=null)
         {
             CallBody body;
-            try { body=Executor(turn.Mode).Store.Read(call.Id).Body; }
+            try { body=Executor(turn.Mode).Store.Read(db,call.Id).Body; }
             catch(Exception e) when(CallStore.IsDataError(e)){return Review();}
             if(body.State==BodyState.Available && !(rewrite!=null && state=="stopped" && call.ResultState=="stale"))text=body.Text;
             if(rewrite!=null && call.Stage=="finished" && state=="waiting" && body.State!=BodyState.Unavailable)
@@ -382,7 +384,7 @@ public sealed partial class PrivateChat
             "stale"=>"人物或会话状态已更新，本次回复未发送。",
             "failed" when rewrite!=null && call==null=>"未能开始重生成，请核对配置和预算。原回复未变。",
             "failed" when turn.Mode=="online" && call==null=>"消息已保存，在线任务未建立，请核对配置和预算后手动重试。",
-            "failed" when turn.Mode=="online"=>OnlineNotice(call!),
+            "failed" when turn.Mode=="online"=>OnlineNotice(call!,charge),
             "failed" when rewrite!=null=>"未收到完整候选，原回复未变。",
             "failed" when call==null=>"消息已保存，未能开始模拟。请核对模拟预算后重试。",
             "failed"=>"未收到完整回复，已保存你的消息。",

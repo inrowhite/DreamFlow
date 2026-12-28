@@ -146,7 +146,7 @@ public sealed partial class PrivateChat
     public ChatLineView[] Retired(Guid id,long? before)
     {
         using var db=new Store(profile.Database);
-        using var tx=db.Database.BeginTransaction();
+        using var tx=db.ReadSnapshot();
         var room=Room(db,id);
         if(db.Instances.Find(room.UserId)?.Control!="user")throw Changed();
         return (from m in db.ChatMessages join c in db.ChatChanges on m.Id equals c.MessageId
@@ -190,21 +190,35 @@ public sealed partial class PrivateChat
     public ChatCard[] List()
     {
         using var db=new Store(profile.Database);
-        using var snapshot=db.Database.BeginTransaction();
+        using var snapshot=db.ReadSnapshot();
         return db.ChatThreads.Where(t=>t.Kind=="private" && t.Mode=="demo").ToArray()
             .Select(t=>Describe(db,t)).OrderByDescending(c=>c.Display!.Pinned).ThenByDescending(c=>c.Time).ThenBy(c=>c.Label).ToArray();
     }
     public ChatPage Page(Guid id,long? before=null,long after=0,int size=40)
     {
-        using var db=new Store(profile.Database);
-        using var snapshot=db.Database.BeginTransaction();
-        var room=Room(db,id);
-        size=Math.Clamp(size,1,100);
-        var lines=Lines(db,id,after,before).Take(size+1).ToArray();
-        var items=lines.Take(size).ToArray();
-        if(after==0) Array.Reverse(items);
-        return new(Describe(db,room),items,db.ChatInputs.Find(id)!,
-            Progress(db,room),lines.Length>size,OnlineDraft(db,room),LatestUsage(db,room));
+        // 分片不在 WAL 内。若读取期间其他连接提交（如撤权、停用或采纳），
+        // 丢弃旧视图重取一次。持续变动时只展示快照内的历史，不拼入外部正文。
+        for(int attempt=0;;attempt++)
+        {
+            using var db=new Store(profile.Database);
+            db.Database.OpenConnection();
+            using var version=db.Database.GetDbConnection().CreateCommand();
+            version.CommandText="PRAGMA data_version";
+            var start=version.ExecuteScalar();
+            ChatPage page;
+            using(db.ReadSnapshot())
+            {
+                var room=Room(db,id);
+                size=Math.Clamp(size,1,100);
+                var lines=Lines(db,id,after,before).Take(size+1).ToArray();
+                var items=lines.Take(size).ToArray();
+                if(after==0) Array.Reverse(items);
+                page=new(Describe(db,room),items,db.ChatInputs.Find(id)!,
+                    Progress(db,room),lines.Length>size,OnlineDraft(db,room),LatestUsage(db,room));
+            }
+            if(page.Progress is not {Text.Length:>0} progress || Equals(start,version.ExecuteScalar()))return page;
+            if(attempt==1)return page with {Progress=progress with {Text="",State="waiting",CanRetry=false,Notice="正在核对最新回复…"}};
+        }
     }
     public ChatInput Edit(ChatEdit edit) => Writes.Run(profile,db=>{
         var room=Room(db,edit.ConversationId);

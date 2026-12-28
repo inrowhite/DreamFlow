@@ -494,6 +494,11 @@ sealed class Shell : Form
         await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[5].click()");
         await Web.ExecuteScriptAsync("document.querySelector('[data-agents]').click()");
         await Expect("document.querySelector('[data-turn]')?.innerText.includes('已结算') && document.querySelector('[data-reply]').innerText.includes('接着上一轮')","recover active stream");
+        // 账本可先于试聊终态更新。等上轮完成且输入可用，再发起下一轮预览。
+        await SmokeCheck.Expect(Web,"trial-ready","completed trial ready for next input","""
+            completed:document.querySelector('[data-turn] .tag')?.textContent==='已完成',
+            editable:!!document.querySelector('[data-ready] [data-question]:enabled')
+            """);
         if (new Billing(profile).Capture().Entries.Length!=before+1) throw new InvalidOperationException();
         Console.WriteLine("PASS no second attempt after replacement");
         await VerifyTrialReconnect();
