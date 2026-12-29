@@ -2,6 +2,7 @@
 body, button, textarea, select, input { font:14px/1.5 var(--ui); color:var(--ink) }
 button, select { border:none; background:transparent; cursor:pointer; border-radius:6px; padding:8px 12px }
 button:hover { background:var(--hover) }
+main button:is([data-delete-world],[data-delete-room],[data-delete-card]) {color:var(--error)}
 :focus-visible { outline:2px solid var(--focus) }
 svg { width:18px; height:18px; stroke-width:1.65; flex-shrink:0 }
 .shell { height:100vh; display:grid; grid-template-columns:76px minmax(0,1fr); grid-template-rows:54px minmax(0,1fr) 34px; background:var(--canvas); color:var(--ink) }

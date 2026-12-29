@@ -12,9 +12,9 @@ internal record ChatProof(ChatChoice Choice,long Revision,Guid? Retry,bool Strea
 public sealed partial class PrivateChat
 {
     static string DraftKey(Guid id)=>$"chat.online.input.{id:N}";
-    static ChatInput OnlineDraft(Store db,ChatThread room)=>
+    internal static ChatInput OnlineDraft(Store db,ChatThread room)=>
         Setting<ChatInput>(db,DraftKey(room.Id))??new(room.Id,room.UserId,0,"",0,0,true,"online");
-    static void SaveOnline(Store db,ChatInput input)=>Workspace.Write(db,DraftKey(input.ConversationId),JsonSerializer.Serialize(input));
+    internal static void SaveOnline(Store db,ChatInput input)=>Workspace.Write(db,DraftKey(input.ConversationId),JsonSerializer.Serialize(input));
 
     ModelCallExecutor Executor(string mode)=>mode=="demo"?engine:live??throw Changed();
 

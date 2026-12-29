@@ -5,7 +5,7 @@ import { api } from './service'
 import { groups,type Fragment,type Disclosure,type Receiver,type Section } from './profiles'
 
 const props=defineProps<{revision:string;subject:string;branch:string;world:string;fragments:Fragment[];
-  scope:string;grants:Disclosure[];members:{id:string;label:string;detail:string;photo?:string|null}[];
+  scope:string;grants:Disclosure[];members:{id:string;label:string;detail:string;photo?:string|null;archived?:boolean}[];
   receivers:Receiver[];readonly?:boolean;hasUpdate:boolean}>()
 const emit=defineEmits<{saved:[fragment:string];addMember:[fragment:string];resolve:[]}>()
 const selected=ref<string[]>([props.subject]), target=ref(''), audit=ref(false)
@@ -19,8 +19,8 @@ const active=computed(()=>eligible.value.find(f=>f.id===fragment.value))
 const prior=computed(()=>props.grants.find(g=>g.fragmentId===fragment.value && g.viewerId===viewer.value))
 const label=(id:string)=>props.members.find(m=>m.id===id)?.label
 const actor=computed(()=>props.members.find(m=>m.id===props.subject))
-const recipients=computed(()=>props.members.filter(m=>m.id!==props.subject || active.value?.visibility==='author' ||
-  props.grants.some(g=>g.fragmentId===fragment.value && g.viewerId===m.id)))
+const recipients=computed(()=>props.members.filter(m=>!m.archived && (m.id!==props.subject || active.value?.visibility==='author' ||
+  props.grants.some(g=>g.fragmentId===fragment.value && g.viewerId===m.id))))
 const selfPrivate=computed(()=>active.value?.visibility==='private' && viewer.value===props.subject)
 const validExcerpt=computed(()=>!!excerpt.value.trim() && !!active.value?.text.includes(excerpt.value))
 const ready=computed(()=>!!active.value && !!viewer.value && (revoking.value?!!prior.value:validExcerpt.value && !selfPrivate.value))
@@ -172,7 +172,7 @@ async function show(){
       <small>{{actor?.label}} · {{scope}}</small>
       <p>选一位查看该人物所知，选多位只看共同可知的内容。所有筛选都在本机完成。</p>
       <div class="line"><label class="line" v-for="m in members" :key="m.id">
-        <input type="checkbox" data-participant :value="m.id" v-model="selected"/>{{m.label}}</label></div>
+        <input type="checkbox" data-participant :value="m.id" v-model="selected" :disabled="m.archived && m.id!==subject"/>{{m.label}}{{m.archived?'（归档）':''}}</label></div>
       <div class="line controls">
         <select v-model="target" aria-label="服务权限筛选">
           <option value="">仅核对知情范围</option>

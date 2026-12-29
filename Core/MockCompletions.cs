@@ -18,6 +18,7 @@ public sealed class MockCompletions : ICompletions
 {
     static string Reply(CompletionRequest p)
     {
+        if(p.Scenario=="group")return GroupProtocol.Simulate(p);
         if(p.Scenario.StartsWith("rewrite/",StringComparison.Ordinal))
         {
             string[] alternatives=["（轻轻点头）我听到了。让我再想一想。","【檐下】风渐渐小了。你刚才说的，我记下了。","嗯，知道了。如果你愿意，就再说一点吧。"];

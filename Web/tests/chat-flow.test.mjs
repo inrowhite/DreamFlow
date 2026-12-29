@@ -43,8 +43,8 @@ function site(request){
     withAutomaticReconnect(){return this}
     build(){return hub}
   }
-  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./ZoomImage.vue':{},'./ChatRequest.vue':{},'./ChatRevisions.vue':{},
-    '@microsoft/signalr':{HubConnectionBuilder,HttpTransportType:{},LogLevel:{},
+  const modules={vue:{...vue,onMounted(){},onBeforeUnmount(){}},'./chat':chat,'./chatSend':send,'./OpenGroup.vue':{},'./CrossGroup.vue':{},'./GroupSpace.vue':{},'./GroupSettings.vue':{},'./GroupReply.vue':{},'./GroupHistory.vue':{},'./ZoomImage.vue':{},'./ChatRequest.vue':{},'./ChatRevisions.vue':{},
+    './ArchiveDialog.vue':{},'@microsoft/signalr':{HubConnectionBuilder,HttpTransportType:{},LogLevel:{},
       HubConnectionState:{Disconnected:'Disconnected',Connected:'Connected'}}}
   const service=modules['./service']=loadService(modules,host,async(url,init)=>{
     const path=url.slice(5),cmd=init.body && JSON.parse(init.body)
@@ -444,4 +444,764 @@ test('沉浸式按现有标记区分动作、场景、对白，原文和格式�
   assert.deepEqual(parts.map(s=>s.kind),['scene','action','dialogue','action','dialogue'])
   assert.equal(parts.map(s=>s.value).join(''),text)
   assert.equal(chat.performanceParts('【未闭合')[0].kind,'dialogue')
+})
+
+test('群聊快切、延迟回包、后续输入与私聊端点隔离',async()=>{
+  const hold=Promise.withResolvers(),ack=Promise.withResolvers()
+  const group=(id,text='')=>{
+    const data=page(id,[],text)
+    Object.assign(data.room,{group:true,detail:{stamp:id}})
+    data.input.mode='group'
+    return data
+  }
+  let reads=0
+  const {ui,service,at}=site((path,cmd)=>{
+    if(path==='chat/list')return {items:[],groups:[{id:A,group:true},{id:B,group:true}]}
+    if(path==='groups/'+A)return ++reads===2?hold.promise:group(A,'原稿')
+    if(path==='groups/'+B)return group(B,'乙群')
+    if(path==='groups/send')return ack.promise
+    if(path==='groups/input')return {...cmd,revision:cmd.revision+1}
+    if(path==='groups/position')return true
+  })
+  await service.connect()
+  ui.rooms.value=[{id:A,group:true},{id:B,group:true}]
+  await ui.choose(A)
+  await settle()
+  const first=ui.draft.value,posting=ui.send()
+  await settle()
+  await ui.send()
+  Object.assign(first,{text:'下一条',caret:3,dirty:true})
+  await ui.choose(B)
+  await settle()
+  assert.equal(at('groups/send').length,1)
+  const sent=at('groups/send')[0].cmd
+  assert.equal(sent.stamp,A)
+  ack.resolve({id:sent.messageId})
+  hold.resolve(group(A,'过期'))
+  await posting
+  await settle()
+  assert.equal(ui.room.value.id,B)
+  assert.equal(ui.draft.value.text,'乙群')
+  assert.equal(at('groups/input').at(-1).cmd.text,'下一条')
+  assert.equal(at('chat/input').length+at('chat/send').length,0)
+})
+
+test('丢回包只读核实群消息，错误消息号不能确认',async()=>{
+  const cmd={mode:'group',conversationId:A,operationId:crypto.randomUUID(),messageId:B,text:'早安',stamp:'1',revision:0}
+  const calls=[]
+  const post=async(path,body)=>{calls.push(path);assert.deepEqual(body,cmd);return {state:'committed',id:calls.length===1?A:B}}
+  assert.equal((await send.checkSend(post,cmd)).state,'unavailable')
+  assert.equal((await send.checkSend(post,cmd)).state,'committed')
+  assert.deepEqual(calls,['groups/status','groups/status'])
+})
+
+for(const group of [false,true]){
+  test((group?'群聊':'私聊')+'已归档直达只读，不动草稿、未读和锚点，恢复后不重发',async()=>{
+    const route=group?'groups/':'chat/'
+    let locked=true
+    const list=()=>({id:A,group,label:'听雨阁',world:'九州',branch:'生活',archived:locked,ownArchived:locked,unread:1,display:{pinned:true}})
+    const {ui,at,service,calls}=site(path=>{
+      if(path==='chat/list')return group?{items:[],groups:[list()]}:{items:[list()]}
+      if(path===route+A){
+        const data=page(A,['之前的回复'],'别忘了带伞')
+        Object.assign(data.room,list(),{visibleLast:1,archiveReason:locked?'会话已归档':null})
+        if(group){data.room.detail={stamp:'new'};data.input.mode='group'}
+        data.input.revision=3
+        return data
+      }
+    })
+    await service.connect()
+    await nextFrame()
+    await ui.choose(A)
+    await nextFrame()
+    ui.query.value='听雨'
+    assert.equal(ui.shown.value.length,0)
+    ui.filter.value='已归档'
+    assert.deepEqual(ui.shown.value.map(r=>r.id),[A])
+    assert.equal(ui.lines.value[0].text,'之前的回复')
+    assert.equal(ui.draft.value.text,'别忘了带伞')
+    await ui.send()
+    await ui.markRead()
+    ui.configure()
+    await ui.applyDisplay()
+    ui.leave()
+    assert.equal(calls.some(c=>c.cmd!==undefined),false)
+    locked=false
+    await ui.applied({id:A,action:'restore'})
+    await nextFrame()
+    assert.equal(ui.filter.value,'全部')
+    assert.equal(ui.room.value.archived,false)
+    assert.equal(ui.draft.value.text,'别忘了带伞')
+    assert.equal(ui.room.value.unread,1)
+    assert.equal(at(route+'send').length,0)
+    assert.equal(at(route+'position').length,0)
+    assert.equal(at(route+'read').length,0)
+    assert.equal(at(route+'input').length,0)
+    assert.equal(at('groups/respond').length,0)
+    async function nextFrame(){await settle();await settle()}
+  })
+}
+
+test('原会话被删除后撤下正文，重连不跳转到同名对象',async()=>{
+  let removed=false
+  const {ui,service,at}=site(path=>{
+    if(path==='chat/list')return {items:removed?[{id:B,label:'同名'}]:[{id:A,label:'同名'}]}
+    if(path==='chat/'+A)return page(A,['旧历史'])
+  })
+  await service.connect()
+  await ui.choose(A)
+  await settle()
+  removed=true
+  await ui.refresh()
+  await ui.refresh()
+  assert.equal(ui.room.value,undefined)
+  assert.equal(ui.draft.value,undefined)
+  assert.deepEqual(ui.lines.value,[])
+  assert.equal(at('chat/'+B).length,0)
+})
+
+test('归档后立即恢复使旧的费用确认失效，保存下一条供手动核对',async()=>{
+  const {storage,copies,calls}=site(()=>{})
+  for(const mode of ['online','demo']){
+    const original={...page(A,[],'初稿').input,mode}
+    const old=storage.restoreDraft(original)
+    Object.assign(old,{text:'下一条',dirty:true,sending:{text:'初稿',approved:2},cost:'2 CNY'})
+    const restored=storage.restoreDraft({...original,revision:1})
+    assert.equal(restored.text,'初稿')
+    assert.equal(restored.held,'下一条')
+    assert.equal(restored.sending,undefined)
+    assert.equal(restored.cost,undefined)
+    assert.equal(copies.at(-1).held,'下一条')
+    await storage.save(old)
+    await storage.flushDrafts()
+    assert.equal(calls.length,0)
+  }
+})
+
+test('旧窗口正在编辑时收到归档通知，旧输入不会覆盖新修订',async()=>{
+  const {storage,calls}=site(()=>{})
+  const row=page(A,[],'已保存').input
+  const old=storage.restoreDraft(row)
+  Object.assign(old,{text:'未保存',dirty:true})
+  const current=storage.restoreDraft({...row,revision:2},true)
+  await storage.save(old)
+  await storage.flushDrafts()
+  assert.equal(current.text,'已保存')
+  assert.equal(current.held,'未保存')
+  assert.equal(calls.length,0)
+})
+
+test('群设置通知保留旧页、当前输入和核对窗口的组件实例',async()=>{
+  let version=1
+  const {ui,at,service}=site(path=>{
+    if(path==='chat/list')return {items:[],groups:[{id:A,group:true}]}
+    if(path==='groups/'+A){
+      const data=page(A,['新页'],'草稿')
+      Object.assign(data.room,{group:true,history:version,detail:{stamp:String(version)}})
+      data.input.mode='group'
+      return data
+    }
+    if(path==='groups/position')return true
+  })
+  await service.connect()
+  ui.rooms.value=[{id:A,group:true}]
+  await ui.choose(A)
+  await settle()
+  const draft=ui.draft.value
+  ui.lines.value.unshift({id:'past',sequence:0,text:'前页'})
+  version=2
+  await ui.refresh()
+  await settle()
+  assert.equal(ui.room.value.history,2)
+  assert.equal(ui.draft.value,draft)
+  assert.equal(ui.lines.value[0].text,'前页')
+  assert.equal(at('groups/'+A+'/copies').length,1)
+  assert.equal(at('groups/respond').length,0)
+})
+
+test('群内停止只绑定当前群和轮次，快切不会发起或停止别的群',async()=>{
+  const pending=Promise.withResolvers()
+  const {ui,service,at}=site(path=>{
+    if(path==='chat/list')return {items:[],groups:[{id:A,group:true},{id:B,group:true}]}
+    if(path==='groups/'+A || path==='groups/'+B){
+      const id=path.slice(7)
+      const data=page(id,['甲'],id===A?'后续':'乙稿')
+      Object.assign(data.room,{group:true,detail:{stamp:id,round:id===A?{id:turnId,state:'sending'}:null}})
+      data.input.mode='group'
+      return data
+    }
+    if(path==='groups/stop')return pending.promise
+    if(path==='groups/position')return true
+  })
+  await service.connect()
+  ui.rooms.value=[{id:A,group:true},{id:B,group:true}]
+  await ui.choose(A)
+  await settle()
+  assert.equal(ui.waiting.value,true)
+  const done=ui.stop()
+  await ui.choose(B)
+  pending.resolve(true)
+  await done
+  await settle()
+  assert.deepEqual(at('groups/stop').map(c=>c.cmd),[{conversationId:A,roundId:turnId}])
+  assert.equal(ui.room.value.id,B)
+  assert.equal(ui.draft.value.text,'乙稿')
+  assert.equal(at('groups/respond').length+at('chat/stop').length,0)
+})
+const loadCross=compile('CrossGroup.vue')
+function wizard(api){
+  const ui=loadCross({vue,'./service':{api,connected:vue.ref(true)}},{}).default.setup({},{expose(){},emit(){}})
+  ui.dialog.value={showModal(){},close(){}}
+  return ui
+}
+const crossPlan=()=>({path:'new',worldId:null,branchId:null,stamp:'first',mode:'remote',home:null,
+  places:[{id:'gate',title:'南门'}],me:{source:null,name:'我'},
+  people:[A,B].map(id=>({id,name:'沈清霜',edition:1,environment:'gate'}))})
+
+test('跨界同名按来源独立选择，重取已变化的来源只移除失效成员',async()=>{
+  const data=crossPlan()
+  const ui=wizard(async path=>path==='groups/spaces'?[]:structuredClone(data))
+  await ui.open()
+  ui.name.value='星桥'
+  data.people.forEach(ui.toggle)
+  assert.equal(ui.ready.value,true)
+  ui.members.value[0].intro.period='少女'
+  ui.members.value[1].intro.period='成年'
+  ui.members.value[0].pick.showArt=true
+  ui.label.value='两个清霜'
+  data.people.pop()
+  data.stamp='second'
+  await ui.load('new',true)
+  assert.equal(ui.ready.value,false)
+  assert.equal(ui.members.value.length,1)
+  assert.equal(ui.members.value[0].intro.period,'少女')
+  assert.equal(ui.members.value[0].pick.showArt,false)
+  assert.equal(ui.label.value,'两个清霜')
+  assert.equal(ui.name.value,'星桥')
+})
+
+test('跨界建群双击和丢回包核对使用同一份已确认内容，未知结果不自动重发',async()=>{
+  const calls=[]
+  const data=crossPlan()
+  const ui=wizard(async(path,cmd)=>{
+    if(path==='groups/spaces')return []
+    if(path.startsWith('groups/cross?'))return data
+    calls.push([path,JSON.parse(JSON.stringify(cmd))])
+    if(path==='groups/cross-preview')return {proof:'bound'}
+    if(path==='groups/cross-open')throw new Error('lost')
+    return {state:'unknown'}
+  })
+  await ui.open()
+  data.people.forEach(ui.toggle)
+  ui.name.value='星桥'
+  ui.label.value='清霜'
+  ui.origin.value='初见'
+  await ui.confirm()
+  await Promise.all([ui.confirm(),ui.confirm()])
+  assert.equal(ui.pending.value,true)
+  await ui.confirm()
+  assert.equal(ui.pending.value,false)
+  assert.deepEqual(calls.map(c=>c[0]),['groups/cross-preview','groups/cross-open','groups/cross-status'])
+  assert.deepEqual(calls[1][1],calls[2][1])
+  assert.equal(calls[2][1].proof,'bound')
+})
+
+test('跨界等待预览时输入改变，旧结果不能进入确认页或用于建群',async()=>{
+  const pending=Promise.withResolvers()
+  const data=crossPlan(),calls=[]
+  const ui=wizard(async(path,cmd)=>{
+    if(path==='groups/spaces')return []
+    if(path.startsWith('groups/cross?'))return data
+    calls.push([path,cmd.origin])
+    if(calls.length===1)return pending.promise
+    return {proof:'updated'}
+  })
+  await ui.open()
+  data.people.forEach(ui.toggle)
+  ui.name.value='星桥'
+  ui.label.value='清霜'
+  ui.origin.value='修改前的缘起'
+  const waiting=ui.confirm()
+  ui.origin.value='确认公开的缘起'
+  pending.resolve({proof:'old'})
+  await waiting
+  assert.equal(ui.review.value,undefined)
+  assert.match(ui.error.value,/重新预览/)
+  await ui.confirm()
+  assert.deepEqual(calls,[['groups/cross-preview','修改前的缘起'],['groups/cross-preview','确认公开的缘起']])
+  assert.equal(ui.review.value.proof,'updated')
+})
+
+test('跨界搜索不匹配成员资料、私聊草稿、群内发言或作者动机',()=>{
+  const group={id:A,label:'两座南门',world:'星桥',branch:'默认生活',recent:'未公开暗号',
+    detail:{members:[{period:'未公开暗号'}],motive:'未公开暗号'},draft:'未公开暗号'}
+  assert.deepEqual(chat.visibleRooms([group],'未公开暗号'),[])
+  assert.deepEqual(chat.visibleRooms([group],'星桥'),[group])
+})
+
+// 群回应与历史复用上面的组件加载器。只有本次测试显式释放的回包可以进入控制流。
+const loadReply=compile('GroupReply.vue'),loadHistory=compile('GroupHistory.vue')
+const loadOperations=compile('groupOperations.ts'),loadPricing=compile('modelSettings.ts')
+const receiver={provider:crypto.randomUUID(),model:'演员一'}
+const receiver2={provider:crypto.randomUUID(),model:'演员二'}
+function groupPreview(target=receiver,over=false){
+  const online=!chat.sameTarget(target,chat.demoTarget)
+  return {id:crypto.randomUUID(),conversationId:A,inputId:B,proof:crypto.randomUUID(),estimate:0.01,currency:'CNY',
+    mode:online?'online':'demo',expires:new Date(Date.now()+300000).toISOString(),reminder:over?0:0.01,confirmCost:over,
+    quote:{request:{...target,input:80,output:100},estimate:0.01,needsConfirmation:over,budgetRevision:'quote'},
+    messages:[{role:'user',content:'明天在哪座南门？'}],actors:[turnId],excluded:[],sequences:[]}
+}
+function groupSite(handler){
+  const connected=vue.ref(true),calls=[],events=[],loading=[],timers=new Map()
+  const ops=loadOperations({vue})
+  const line={id:B,label:'女骑士',senderId:turnId,sequence:2,version:1,channel:'online',originalTarget:receiver,text:'在南门。'}
+  const props=vue.reactive({id:A,disabled:false,draftRevision:0,locked:false,lines:[line],room:{id:A,last:3,history:1},
+    detail:{stamp:'one',round:null,members:[],canReply:true,routes:{models:[{target:receiver,service:'合成服务'}],
+      effective:chat.demoTarget,excluded:[],off:false}}})
+  props.room.detail=props.detail
+  const api=(path,cmd)=>{
+    const data=cmd?JSON.parse(JSON.stringify(cmd)):null
+    calls.push([path,data])
+    return handler(path,data)
+  }
+  const modules={vue:{...vue,onBeforeUnmount:fn=>loading.push(fn)},'./service':{api,connected},'./chat':chat,
+    './modelSettings':loadPricing({}),'./groupOperations':ops}
+  const host={setTimeout(fn){const id=crypto.randomUUID();timers.set(id,fn);return id}}
+  const mount=(load,others=props)=>{
+    const ui=load(modules,host).default.setup(others,{expose(){},emit:(...args)=>events.push(args)})
+    ui.dialog.value={open:false,showModal(){this.open=true},close(){this.open=false}}
+    return ui
+  }
+  return {props,connected,ops,calls,events,timers,at:path=>calls.filter(([p])=>p===path).map(([,c])=>c),
+    reply:()=>mount(loadReply),history:()=>mount(loadHistory),leave:()=>loading.forEach(f=>f())}
+}
+
+test('在线群回应在阈值相等时仅批准范围，双击只提交一次且不携带草稿',async()=>{
+  const ack=Promise.withResolvers(),p=groupPreview()
+  const s=groupSite(path=>path==='groups/preview'?p:ack.promise),ui=s.reply()
+  await ui.open(true)
+  assert.deepEqual(s.calls,[['groups/preview',{conversationId:A,once:receiver,history:false,stream:false}]])
+  assert.equal(ui.preview.value.id,p.id)
+  const first=ui.start()
+  await ui.start()
+  const [sent]=s.at('groups/respond')
+  assert.deepEqual(sent,{conversationId:A,inputId:B,operationId:sent.operationId,proof:p.proof,confirmCost:false,approve:true})
+  ack.resolve({state:'committed',id:sent.operationId})
+  await first
+  assert.equal(s.at('groups/cost').length,0)
+  assert.equal(s.at('groups/respond').length,1)
+  assert.equal(ui.dialog.value.open,false)
+  assert.equal(s.ops.responseChecks.size,0)
+})
+
+test('拒绝超额、重复点击批准范围、取消后重新预览分别验证零请求与一笔请求',async()=>{
+  const cost=Promise.withResolvers(),previews=[groupPreview(receiver,true),groupPreview(receiver,true)]
+  let i=0
+  const s=groupSite((path,cmd)=>{
+    if(path==='groups/preview')return previews[i++]
+    if(path==='groups/cost')return cost.promise
+    if(path==='groups/respond')return {state:'committed',id:cmd.operationId}
+    throw new Error(path)
+  }),ui=s.reply()
+  await ui.open(true)
+  await ui.start()
+  await ui.start()
+  assert.equal(ui.costStep.value,true)
+  ui.close()
+  assert.deepEqual(s.at('groups/dismiss'),[{conversationId:A,id:previews[0].id}])
+  assert.equal(s.calls.length,2)
+  await ui.open(true)
+  await ui.start(true)
+  assert.equal(s.calls.length,3)
+  await ui.start()
+  const pending=ui.start(true)
+  await ui.start(true)
+  assert.deepEqual(s.at('groups/cost'),[{preview:previews[1].id,estimate:0.01,budget:'quote'}])
+  assert.deepEqual(s.at('groups/respond'),[])
+  cost.resolve({id:turnId})
+  await pending
+  const [cmd]=s.at('groups/respond')
+  assert.equal(cmd.cost,turnId)
+  assert.equal(cmd.approve,true)
+  assert.equal(cmd.proof,previews[1].proof)
+  assert.deepEqual(s.calls.map(c=>c[0]),['groups/preview','groups/dismiss','groups/preview','groups/cost','groups/respond'])
+})
+
+for(const stage of ['断连','群资料变化','输入变更','离开页面','预览到期']){
+  test('群费用批准等待时'+stage+'，迟到回包不能请求回应',async()=>{
+    const held=Promise.withResolvers(),s=groupSite(path=>path==='groups/preview'?groupPreview(receiver,true):held.promise),ui=s.reply()
+    await ui.open(true)
+    await ui.start()
+    const cost=ui.start(true)
+    assert.equal(s.at('groups/cost').length,1)
+    if(stage==='断连'){s.connected.value=false;await vue.nextTick();s.connected.value=true}
+    if(stage==='群资料变化')s.props.detail.stamp='revoked'
+    if(stage==='输入变更')s.props.draftRevision++
+    if(stage==='离开页面')s.leave()
+    if(stage==='预览到期')for(const fire of s.timers.values())fire()
+    await vue.nextTick()
+    held.resolve({id:B})
+    await cost
+    assert.equal(s.at('groups/respond').length,0)
+    assert.equal(ui.preview.value,undefined)
+    assert.equal(ui.costStep.value,false)
+  })
+}
+
+test('第一份预览晚到、第二份出错、第三份成功，只能批准最新目标和历史范围',async()=>{
+  const first=Promise.withResolvers(),second=Promise.withResolvers(),last=groupPreview(receiver2)
+  const replies=[first.promise,second.promise,last]
+  const s=groupSite((path,cmd)=>path==='groups/preview'?replies.shift():{state:'committed',id:cmd.operationId}),ui=s.reply()
+  const opening=ui.open(true)
+  ui.history.value=true
+  const changing=ui.review()
+  ui.selected.value=receiver2
+  await ui.review()
+  first.resolve(groupPreview())
+  second.reject(new Error('旧配置错误'))
+  await Promise.all([opening,changing])
+  assert.equal(ui.preview.value.id,last.id)
+  assert.equal(ui.error.value,'')
+  assert.deepEqual(s.at('groups/preview').at(-1),{conversationId:A,once:receiver2,history:true,stream:false})
+  await ui.start()
+  assert.equal(s.at('groups/respond')[0].proof,last.proof)
+})
+
+test('旧目标已不可用，预览不能静默改为另一个模型或本机模拟',async()=>{
+  const s=groupSite(()=>groupPreview()),ui=s.reply()
+  s.props.detail.routes.effective=receiver2
+  await vue.nextTick()
+  await ui.open(true)
+  assert.equal(ui.preview.value,undefined)
+  assert.ok(ui.error.value)
+  await ui.start()
+  assert.equal(s.at('groups/respond').length,0)
+  assert.equal(s.at('groups/preview')[0].once,null)
+})
+
+test('本地模拟响应回包丢失，切群再回后只查原号，未查到时也不重发',async()=>{
+  const s=groupSite((path,cmd)=>{
+    if(path==='groups/preview')return groupPreview(chat.demoTarget)
+    if(path==='groups/respond')throw new Error('lost')
+    if(path==='groups/response-status')return {state:'unknown'}
+    throw new Error(path)
+  }),ui=s.reply()
+  await ui.open()
+  await ui.start()
+  const [cmd]=s.at('groups/respond')
+  assert.equal(cmd.approve,false)
+  ui.close()
+  s.leave()
+  const back=s.reply()
+  await back.open()
+  await back.start()
+  await back.check()
+  assert.deepEqual(s.at('groups/response-status'),[cmd])
+  assert.equal(s.at('groups/respond').length,1)
+  assert.equal(s.at('groups/dismiss').length,0)
+  assert.ok(back.error.value.includes('没有重发'))
+})
+
+test('失败后显式重试绑定原轮，不新增本人消息或自动计费',async()=>{
+  const s=groupSite(()=>groupPreview()),ui=s.reply()
+  s.props.detail.round={id:turnId,inputId:B,state:'failed',retryable:true,mode:'online',charge:'pending',estimate:0.01,currency:'CNY'}
+  await vue.nextTick()
+  assert.match(ui.progress.value,/待核对/)
+  assert.equal(s.calls.length,0)
+  await ui.open(true)
+  assert.equal(s.at('groups/preview')[0].retry,turnId)
+  assert.equal(s.calls.length,1)
+  ui.close()
+})
+
+const historyTarget={messageId:B,version:1,history:1,last:3}
+const editions=[{version:1,text:'在南门。',current:true}]
+function candidateSite(handle,alt={roundId:turnId,target:historyTarget,text:'我在白塔城南门。'}){
+  const s=groupSite((path,cmd)=>{
+    if(path.endsWith('/messages/'+B))return {trigger:A,editions}
+    if(path.endsWith('/candidate'))return {item:alt}
+    return handle(path,cmd)
+  })
+  s.props.detail.round={id:turnId,state:'candidate',rewrite:B}
+  return s
+}
+test('重生成按原服务、群、原消息和版本预览，不能把后来草稿或新目标带入',async()=>{
+  const s=groupSite(path=>path.endsWith('/messages/'+B)?{trigger:A,editions}:groupPreview())
+  s.props.detail.routes.effective=receiver2
+  const history=s.history()
+  await history.open(s.props.lines[0])
+  history.generate()
+  const [action,edit]=s.events[0]
+  assert.equal(action,'generate')
+  const reply=s.reply()
+  reply.generate(edit)
+  await settle()
+  assert.deepEqual(s.at('groups/preview'),[{conversationId:A,once:receiver,rewrite:historyTarget,history:false,stream:false}])
+  assert.equal(s.at('groups/respond').length,0)
+  reply.close()
+})
+test('本人和已停用消息不给重生成，取消删除影响不修订',async()=>{
+  const s=groupSite(path=>path.endsWith('/messages/'+B)?{editions}:{confirmation:'impact',inputs:1,replies:2,invalidates:true})
+  const history=s.history()
+  await history.open({...s.props.lines[0],mine:true})
+  history.generate()
+  assert.equal(s.events.length,0)
+  await history.revise()
+  assert.equal(history.impact.value.replies,2)
+  assert.equal(history.impact.value.invalidates,true)
+  history.close()
+  await history.retired(B,'旧称呼')
+  history.generate()
+  assert.equal(history.target.value,undefined)
+  assert.equal(s.at('groups/revise').length,0)
+  assert.equal(s.events.length,0)
+})
+test('群候选同一批采纳只替换目标，影响和回执绑定原号，重复点击不再执行',async()=>{
+  const request=Promise.withResolvers()
+  const s=candidateSite((path,cmd)=>{
+    if(path==='groups/impact')return {confirmation:'impact',inputs:0,replies:1,invalidates:false}
+    if(path==='groups/revise')return request.promise
+    if(path==='groups/revision-status')return {state:'committed'}
+    throw new Error(path)
+  }),ui=s.history()
+  await ui.compare()
+  assert.equal(ui.candidate.value.text,'我在白塔城南门。')
+  assert.equal(ui.record.value.editions[0].text,'在南门。')
+  await ui.revise(true)
+  assert.equal(ui.impact.value.replies,1)
+  assert.equal(s.at('groups/revise').length,0)
+  const sending=ui.revise()
+  await ui.revise()
+  request.reject(new Error('lost'))
+  await sending
+  const [edit]=s.at('groups/impact')
+  assert.equal(edit.candidate,turnId)
+  assert.deepEqual(edit.target,historyTarget)
+  assert.deepEqual(s.at('groups/revise'),[{...edit,confirmation:'impact'}])
+  ui.close()
+  const back=s.history()
+  await back.check()
+  assert.deepEqual(s.at('groups/revision-status'),s.at('groups/revise'))
+  assert.equal(s.ops.revisionChecks.size,0)
+  assert.equal(s.at('groups/respond').length,0)
+})
+test('候选文件暂不可用、目标错版和错轮都不能展示或采纳，仍可放弃',async()=>{
+  for(const item of [null,{roundId:A,target:historyTarget,text:'错轮'},{roundId:turnId,target:{...historyTarget,version:2},text:'错版'}]){
+    const s=candidateSite(path=>path==='groups/discard',item),ui=s.history()
+    await ui.compare()
+    assert.equal(ui.candidate.value,undefined)
+    await ui.revise(true)
+    assert.deepEqual(s.at('groups/impact'),[])
+    await ui.discard()
+    assert.deepEqual(s.at('groups/discard'),[{conversationId:A,roundId:turnId}])
+    assert.deepEqual(s.at('groups/respond'),[])
+  }
+})
+test('等待影响预览时群变更，迟到的无影响返回不能发起采纳',async()=>{
+  const impact=Promise.withResolvers(),s=candidateSite(()=>impact.promise),ui=s.history()
+  await ui.compare()
+  const first=ui.revise(true)
+  s.props.detail.stamp='new'
+  await vue.nextTick()
+  impact.resolve({confirmation:null,inputs:0,replies:0,invalidates:false})
+  await first
+  assert.equal(ui.dialog.value.open,false)
+  assert.equal(ui.record.value,undefined)
+  assert.deepEqual(s.at('groups/revise'),[])
+})
+test('群编辑修订重载失效页，保留草稿；资料变更仍可保留已读前页',async()=>{
+  let edit=0
+  const {ui,service,at}=site(path=>{
+    if(path==='chat/list')return {groups:[{id:A,group:true}],items:[]}
+    if(path==='groups/'+A){
+      const data=page(A,[edit?'新版':'原话'],'下一条')
+      Object.assign(data.room,{group:true,history:1+edit,editRevision:edit,detail:{stamp:String(edit)}})
+      data.input.mode='group'
+      return data
+    }
+  })
+  await service.connect()
+  ui.rooms.value=[{id:A,group:true}]
+  await ui.choose(A)
+  await settle()
+  ui.lines.value.unshift({id:B,text:'停用消息',sequence:0})
+  edit=1
+  await ui.refresh()
+  await settle()
+  assert.deepEqual(ui.lines.value.map(m=>m.text),['新版'])
+  assert.equal(ui.draft.value.text,'下一条')
+  assert.equal(at('groups/'+A+'/copies').length,2)
+  assert.equal(at('groups/respond').length,0)
+})
+
+test('群与私聊独立保存排列、沉浸式、置顶和静音，收起私聊人物不影响群空间',async()=>{
+  const defaults={left:true,immersive:false,pinned:false,muted:false}
+  const saved={...defaults},personal={left:false,immersive:false,pinned:false,muted:false}
+  const {ui,service,at}=site((path,cmd)=>{
+    if(path==='chat/list')return {items:[{id:B,display:personal}],groups:[{id:A,group:true,display:saved}]}
+    if(path==='groups/'+A){
+      const data=page(A)
+      Object.assign(data.room,{group:true,display:saved,detail:{stamp:'a'}})
+      data.input.mode='group'
+      return data
+    }
+    if(path==='chat/'+B){
+      const data=page(B)
+      data.room.display=personal
+      return data
+    }
+    if(path==='groups/display'){Object.assign(saved,cmd.display);return true}
+    if(path==='groups/position')return true
+  })
+  await service.connect()
+  await settle()
+  ui.rooms.value=[{id:A,group:true},{id:B}]
+  ui.root.value={clientWidth:1200}
+  await ui.choose(A)
+  await settle()
+  ui.configure()
+  assert.deepEqual(ui.display.value,defaults)
+  const chosen={left:false,immersive:true,pinned:true,muted:true}
+  ui.display.value=chosen
+  await ui.applyDisplay()
+  await settle()
+  assert.deepEqual(at('groups/display').map(c=>c.cmd),[{conversationId:A,display:chosen}])
+  assert.equal(at('chat/display').length,0)
+  await ui.choose(B)
+  ui.closeArt()
+  assert.equal(ui.hide.value,true)
+  assert.deepEqual(ui.room.value.display,personal)
+  await ui.choose(A)
+  assert.equal(ui.hide.value,false)
+  assert.deepEqual(ui.room.value.display,chosen)
+  assert.equal(at('groups/respond').length,0)
+})
+
+const loadGroupSettings=compile('GroupSettings.vue')
+function settingsForm(){
+  const calls=[]
+  const form={stamp:'original',conversationId:A,label:'听雨阁',origin:'门前小聚',model:'inherit',
+    members:[A,B,turnId].map(source=>({source,label:'同行',medium:'传音符',motive:'仅作者'}))}
+  const api=async(path,cmd)=>{
+    calls.push([path,cmd && JSON.parse(JSON.stringify(cmd))])
+    if(path.endsWith('/settings'))return {form,routes:{models:[{target:receiver,service:'示例服务'}]}}
+    if(path==='groups/change')return {state:'committed',id:cmd.operationId}
+    if(path.endsWith('/revoke'))return true
+    throw new Error(path)
+  }
+  const ui=loadGroupSettings({vue,'./service':{api,connected:vue.ref(true)},'./chat':chat}).default
+    .setup({id:A},{expose(){},emit(){}})
+  ui.dialog.value={open:false,showModal(){this.open=true},close(){this.open=false}}
+  return {calls,ui}
+}
+test('群默认目标必须显式选中，撤回选择不残留在线目标，不同设置均不调用演员',async()=>{
+  const {ui,calls}=settingsForm()
+  await ui.open()
+  ui.form.value.model='online'
+  await ui.save()
+  ui.form.value.defaultTarget=receiver2
+  await ui.save()
+  assert.equal(calls.length,1)
+  ui.form.value.defaultTarget=receiver
+  await ui.save()
+  assert.deepEqual(calls[1][1].defaultTarget,receiver)
+  assert.equal(ui.form.value,undefined)
+  await ui.open()
+  ui.form.value.defaultTarget=receiver
+  ui.form.value.model='demo'
+  await ui.save()
+  assert.equal(calls[3][1].defaultTarget,null)
+  assert.equal(calls[3][1].model,'demo')
+  assert.deepEqual(calls.map(c=>c[0]),['groups/'+A+'/settings','groups/change','groups/'+A+'/settings','groups/change'])
+})
+test('群历史撤权须独立确认，未保存的群资料不随之提交',async()=>{
+  const {ui,calls}=settingsForm()
+  await ui.open()
+  ui.form.value.origin='不保存'
+  await ui.revoke()
+  assert.equal(calls.length,1)
+  ui.revoking.value=true
+  await ui.revoke()
+  assert.deepEqual(calls.slice(1),[['groups/'+A+'/revoke',{}]])
+  assert.equal(ui.dialog.value.open,false)
+  assert.equal(ui.form.value,undefined)
+})
+
+test('群候选临时读取失败后原轮重新核对，不恢复失效回包',async()=>{
+  let reads=0
+  const last=Promise.withResolvers()
+  const s=groupSite(path=>{
+    if(path.endsWith('/messages/'+B))return {trigger:A,editions}
+    if(path.endsWith('/candidate')){
+      if(++reads===1)throw new Error('文件暂不可读')
+      return last.promise
+    }
+    throw new Error(path)
+  })
+  s.props.detail.round={id:turnId,state:'candidate',rewrite:B}
+  const ui=s.history()
+  await ui.compare()
+  assert.match(ui.message.value,/暂不可读/)
+  assert.equal(ui.candidate.value,undefined)
+  const pending=ui.compare()
+  await settle()
+  assert.equal(reads,2)
+  s.props.detail.round.state='stale'
+  await vue.nextTick()
+  last.resolve({item:{roundId:turnId,target:historyTarget,text:'失效候选'}})
+  await pending
+  assert.equal(ui.dialog.value.open,false)
+  assert.equal(ui.candidate.value,undefined)
+  assert.equal(s.at('groups/respond').length,0)
+})
+
+test('关闭预览只释放未用票据，拒绝超额和撤销失败均不恢复批准或重发',async()=>{
+  const item=groupPreview(receiver,true)
+  const s=groupSite(path=>{
+    if(path==='groups/preview')return item
+    throw new Error('撤销回执丢失')
+  }),ui=s.reply()
+  await ui.open(true)
+  await ui.start()
+  ui.close()
+  ui.close()
+  await ui.start(true)
+  await settle()
+  assert.equal(ui.dialog.value.open,false)
+  assert.equal(ui.preview.value,undefined)
+  assert.equal(ui.costStep.value,false)
+  assert.deepEqual(s.calls.map(c=>c[0]),['groups/preview','groups/dismiss'])
+  assert.deepEqual(s.at('groups/dismiss'),[{conversationId:A,id:item.id}])
+})
+
+test('取消尚未返回的预览，迟到时撤销旧票据，不撤销新票据',async()=>{
+  const first=Promise.withResolvers(),old=groupPreview(),next=groupPreview()
+  const results=[first.promise,next]
+  const s=groupSite((path,cmd)=>{
+    if(path==='groups/preview')return results.shift()
+    if(path==='groups/dismiss')return true
+    if(path==='groups/respond')return {state:'committed',id:cmd.operationId}
+    throw new Error(path)
+  }),ui=s.reply()
+  const opening=ui.open(true)
+  ui.close()
+  await ui.open(true)
+  first.resolve(old)
+  await opening
+  assert.deepEqual(s.at('groups/dismiss'),[{conversationId:A,id:old.id}])
+  assert.equal(ui.preview.value.id,next.id)
+  await ui.start()
+  assert.equal(s.at('groups/respond')[0].proof,next.proof)
+  assert.equal(s.at('groups/dismiss').length,1)
+})
+
+test('漏送后处理过其他历史，重试仍绑定服务端给出的原轮次',async()=>{
+  const s=groupSite(()=>groupPreview()),ui=s.reply()
+  s.props.detail.round={id:turnId,state:'done',rewrite:B,retryable:false}
+  s.props.detail.retry=crypto.randomUUID()
+  await vue.nextTick()
+  await ui.open(true)
+  assert.equal(s.at('groups/preview')[0].retry,s.props.detail.retry)
+  assert.equal(s.at('groups/respond').length,0)
+  ui.close()
 })

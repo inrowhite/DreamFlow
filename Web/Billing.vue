@@ -19,6 +19,10 @@ function source(r:Entry){
 }
 const url=props.online?'online/billing':'billing'
 function usageLabel(r:Entry){
+  const owner=r.details.origin?.owner
+  if(owner?.purpose==='OnlineGroup' || owner?.purpose==='LocalGroup')
+    return (owner.purpose==='OnlineGroup'?'在线':'模拟')+' · 群聊 '+(owner.objectId?.slice(0,6)??'')+
+      (owner.objectRevision?' · 轮次 '+owner.objectRevision.slice(0,6):'')
   if(r.details.origin?.owner.purpose==='OnlineChat')return '在线 · 人物私聊'
   if(r.details.origin?.owner.purpose==='LocalChat')return '模拟 · 人物私聊'
   if(r.details.origin?.owner.purpose==='CharacterTrial')return (props.online?'在线':'模拟')+' · 人物临时试聊'

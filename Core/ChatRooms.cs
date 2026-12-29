@@ -10,7 +10,7 @@ public record ChatDisplay(bool Pinned=false,bool Muted=false,bool Left=false,boo
 public record ChatDisplayEdit(Guid ConversationId,ChatDisplay Display);
 public record ChatRead(Guid ConversationId,long Sequence);
 public record ChatCard(Guid Id,string Label,string Me,string World,string Branch,int Edition,Guid? Avatar,
-    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo",ChatDisplay? Display=null,int Unread=0,long VisibleLast=0);
+    Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo",ChatDisplay? Display=null,int Unread=0,long VisibleLast=0,bool OwnArchived=false,string? ArchiveReason=null);
 public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode,int Version=1);
 public record ChatPage(ChatCard Room,ChatLineView[] Items,ChatInput Input,ChatProgress? Progress,bool More,ChatInput OnlineInput,ChatUsage? Usage);
 public record ChatEdit(Guid OperationId,Guid ConversationId,long Revision,string Text,int Caret,string Mode="demo");
@@ -41,7 +41,9 @@ public sealed partial class PrivateChat
         return prior.Target;
     }
 
-    public Guid Open(OpenChat cmd) => Writes.Run(profile,db=>{
+    public Guid Open(OpenChat cmd) => Writes.Run(profile,db=>Open(db,cmd));
+    internal static Guid Open(Store db,OpenChat cmd)
+    {
         var digest=CallPlan.Hash(cmd with {OperationId=Guid.Empty});
         if(Replay(db,cmd.OperationId,digest) is Guid prior) return prior;
         Guid Remember(Guid id)
@@ -59,6 +61,7 @@ public sealed partial class PrivateChat
             throw Changed();
         }
         var card=db.CharacterCards.Find(cmd.CardId)??throw Changed();
+        Archives.RequireCard(db,card.Id);
         if(card.WorldId.HasValue && cmd.WorldId!=card.WorldId || cmd.Independent && cmd.InstanceId!=null ||
             cmd.WorldId==null && db.Worlds.Any(w=>!w.Archived && !w.IsSpace)) throw Changed();
         if(cmd.WorldId is Guid worldId && cmd.BranchId==null &&
@@ -95,6 +98,9 @@ public sealed partial class PrivateChat
             People.Changed(db);
             db.SaveChanges();
         }
+        var chosen=db.Instances.Find(actor)!;
+        if(cmd.EnvironmentId is Guid selectedEnvironment && selectedEnvironment!=chosen.EnvironmentId ||
+            LifeContact.Evaluate(db,branch,chosen,user).Clock==null)throw Changed();
         if(db.ChatThreads.SingleOrDefault(t=>t.Kind=="private" && t.BranchId==branch &&
             t.UserId==user.Id && t.ActorId==actor) is {} existing) return Remember(existing.Id);
         if(string.IsNullOrWhiteSpace(cmd.Label) || cmd.Label.Length>80 || cmd.Label.Any(char.IsControl))
@@ -107,15 +113,22 @@ public sealed partial class PrivateChat
         db.ChatThreads.Add(new(room,branch,user.Id,actor,cmd.Label.Trim(),cmd.ShowArt));
         db.ChatInputs.Add(new(room,user.Id,0,"",0,0,true));
         return Remember(room);
-    });
+    }
 
     internal bool Fixtures { get; init; }
     ChatThread Room(Store db,Guid id,bool writing=false)
     {
         var room=db.ChatThreads.Find(id)??throw Changed();
-        if(room.Kind!="private" && !Fixtures || room.Mode!="demo" ||
-            writing && db.Worlds.Find(db.Branches.Find(room.BranchId)!.WorldId)!.Archived) throw Changed();
+        if(room.Kind!="private" && !Fixtures || room.Mode!="demo")throw Changed();
+        if(writing && Archives.Reason(db,"private",id,db.Worlds.Find(db.Branches.Find(room.BranchId)!.WorldId)!,
+            [db.Instances.Find(room.ActorId)!]) is string reason)throw new CatalogError(reason+"，请先恢复。");
         return room;
+    }
+    public void Require(Guid id,bool writing=false)
+    {
+        using var db=new Store(profile.Database);
+        using var tx=db.ReadSnapshot();
+        Room(db,id,writing);
     }
     static string Myself(Store db,CharacterInstance user) => user.Alias ??
         (db.Settings.Find("user.profile") is {} row?JsonSerializer.Deserialize<UserProfile>(row.Value)!.Nickname:"我");
@@ -131,14 +144,14 @@ public sealed partial class PrivateChat
     static string ReadKey(Guid id)=>$"chat.read.{id:N}";
     static long Seen(Store db,Guid id)=>long.TryParse(db.Settings.Find(ReadKey(id))?.Value,out var n)?n:0;
     public bool MarkRead(ChatRead read)=>Writes.Run(profile,db=>{
-        var room=Room(db,read.ConversationId);
+        var room=Room(db,read.ConversationId,true);
         if(read.Sequence<0 || read.Sequence>db.ConversationScopes.Find(room.Id)!.LastSequence)throw Changed();
         if(read.Sequence>Seen(db,room.Id))Workspace.Write(db,ReadKey(room.Id),read.Sequence.ToString());
         return true;
     });
 
     public bool Display(ChatDisplayEdit edit)=>Writes.Run(profile,db=>{
-        var room=Room(db,edit.ConversationId);
+        var room=Room(db,edit.ConversationId,true);
         Workspace.Write(db,DisplayKey(room.Id),JsonSerializer.Serialize(edit.Display));
         return true;
     });
@@ -164,6 +177,7 @@ public sealed partial class PrivateChat
         var name=db.WorldRevisions.Where(w=>w.WorldId==world.Id).OrderByDescending(w=>w.Number).First().Name;
         var me=Myself(db,db.Instances.Find(room.UserId)!);
         var actor=db.Instances.Find(room.ActorId)!;
+        var reason=Archives.Reason(db,"private",room.Id,world,[actor]);
         var picture=Picture(db,room,false);
         var latest=Lines(db,room.Id,0,null).FirstOrDefault();
         var read=Seen(db,room.Id);
@@ -172,8 +186,8 @@ public sealed partial class PrivateChat
         if(recent?.Length>72) recent=recent[..72]+"…";
         return new(room.Id,room.Label,me,name,branch.Name,db.CardRevisions.Find(actor.CardRevisionId)!.Number,
             picture?.Avatar??picture?.Portrait,picture?.Portrait??picture?.Avatar,Picture(db,room,true)?.Avatar,
-            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,world.Archived,room.ActorId,latest?.Mode??"demo",
-            Setting<ChatDisplay>(db,DisplayKey(room.Id))??new(),unread,latest?.Sequence??0);
+            recent,latest?.Time,db.ConversationScopes.Find(room.Id)!.LastSequence,room.History,reason!=null,room.ActorId,latest?.Mode??"demo",
+            Setting<ChatDisplay>(db,DisplayKey(room.Id))??new(),unread,latest?.Sequence??0,Archives.Own(db,"private",room.Id),reason);
     }
     static IQueryable<ChatLineView> Lines(Store db,Guid id,long after,long? before,bool demoOnly=false)
     {
@@ -191,9 +205,10 @@ public sealed partial class PrivateChat
     {
         using var db=new Store(profile.Database);
         using var snapshot=db.ReadSnapshot();
-        return db.ChatThreads.Where(t=>t.Kind=="private" && t.Mode=="demo").ToArray()
-            .Select(t=>Describe(db,t)).OrderByDescending(c=>c.Display!.Pinned).ThenByDescending(c=>c.Time).ThenBy(c=>c.Label).ToArray();
+        return List(db);
     }
+    internal static ChatCard[] List(Store db)=>db.ChatThreads.Where(t=>t.Kind=="private" && t.Mode=="demo").ToArray()
+        .Select(t=>Describe(db,t)).OrderByDescending(c=>c.Display!.Pinned).ThenByDescending(c=>c.Time).ThenBy(c=>c.Label).ToArray();
     public ChatPage Page(Guid id,long? before=null,long after=0,int size=40)
     {
         // 分片不在 WAL 内。若读取期间其他连接提交（如撤权、停用或采纳），
@@ -221,7 +236,7 @@ public sealed partial class PrivateChat
         }
     }
     public ChatInput Edit(ChatEdit edit) => Writes.Run(profile,db=>{
-        var room=Room(db,edit.ConversationId);
+        var room=Room(db,edit.ConversationId,true);
         if(edit.Mode is not ("demo" or "online")) throw Changed();
         var row=edit.Mode=="online"?OnlineDraft(db,room):db.ChatInputs.Find(room.Id)!;
         var digest=CallPlan.Hash(edit);
@@ -235,7 +250,7 @@ public sealed partial class PrivateChat
         return next;
     });
     public bool Position(ChatPosition position) => Writes.Run(profile,db=>{
-        var room=Room(db,position.ConversationId);
+        var room=Room(db,position.ConversationId,true);
         if(position.Anchor<0 || position.Anchor>db.ConversationScopes.Find(room.Id)!.LastSequence) throw Changed();
         var input=db.ChatInputs.Find(room.Id)!;
         db.Entry(input).CurrentValues.SetValues(input with {Anchor=position.Anchor,AlignEnd=position.AlignEnd});
@@ -254,6 +269,8 @@ public sealed partial class PrivateChat
     public Guid? Last()
     {
         using var db=new Store(profile.Database);
-        return Guid.TryParse(db.Settings.Find("chat.last")?.Value,out var id)?id:null;
+        using var snapshot=db.ReadSnapshot();
+        return Guid.TryParse(db.Settings.Find("chat.last")?.Value,out var id) &&
+            db.ChatThreads.Find(id) is {Kind:"private"} room && !Describe(db,room).Archived?id:null;
     }
 }

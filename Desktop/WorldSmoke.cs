@@ -187,10 +187,12 @@ static class WorldSmoke
         await Js("tap('.tabs button[title=九州夜话]')");
         await expect("!el('.browsing') && el('.world-hero h2')?.innerText==='九州夜话'","other tab still in overview");
         await Js("tap('[data-archive-world]')");
-        await Js("saveWorld()");
+        await expect("!!el('[data-archive-confirm]:enabled')", "world archive impact ready");
+        await Js("tap('[data-archive-confirm]')");
         await expect("!!el('[data-restore-world]') && !el('[data-edit-world]')","archive is read only");
         await Js("tap('[data-restore-world]')");
-        await Js("saveWorld()");
+        await expect("!!el('[data-archive-confirm]:enabled')", "world restore impact ready");
+        await Js("tap('[data-archive-confirm]')");
         await expect("!!el('[data-edit-world]')","restore world");
         await Js("listWorlds()");
         await Js("tap('[data-new-world]')");

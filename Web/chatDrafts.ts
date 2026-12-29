@@ -8,11 +8,19 @@ export const session=crypto.randomUUID()
 const records=new Map<string,Local>()
 const writes=new Map<string,Promise<boolean>>()
 const draftKey=(row:Draft)=>row.conversationId+(row.mode==='online'?'/online':'')
-export function restoreDraft(row:Draft){
-  const old=records.get(draftKey(row))
+export function restoreDraft(row:Draft,archived=false){
+  const key=draftKey(row),old=records.get(key)
+  // 归档推进输入修订。旧报价不复用，尚未保存的下一条只留作核对，不覆盖服务端草稿。
+  if(old && !old.busy && row.revision>old.revision && (old.cost || !old.sending && !old.held && (archived || old.error))){
+    const held=old.text && old.text!==row.text?old.text:undefined
+    const state=reactive<Local>({...row,dirty:false,error:'',busy:false,held})
+    records.set(key,state)
+    if(held || old.cost || old.dirty)journal(state)
+    return state
+  }
   if(old && (old.dirty || old.busy || old.sending || old.held || old.revision>=row.revision))return old
   const state=reactive<Local>({...row,dirty:false,error:'',busy:false})
-  records.set(draftKey(row),state)
+  records.set(key,state)
   return state
 }
 
@@ -32,15 +40,15 @@ export function save(d:Local):Promise<boolean>{
   if(!d.dirty || d.sending)return Promise.resolve(true)
   async function drain(){
     try{
-      while(d.dirty && !d.sending){
+      while(d.dirty && !d.sending && records.get(id)===d){
         const edit=d.attempt??={operationId:crypto.randomUUID(),conversationId:d.conversationId,mode:d.mode,revision:d.revision,text:d.text,caret:d.caret}
-        const ack:Draft=await api('chat/input',edit)
+        const ack:Draft=await api(d.mode==='group'?'groups/input':'chat/input',edit)
         if(ack.revision!==edit.revision+1 || ack.text!==edit.text)throw new Error()
         d.attempt=undefined
         d.revision=ack.revision
         d.dirty=d.text!==edit.text || d.caret!==edit.caret
         d.error=''
-        if(!d.dirty)journal(d)
+        if(!d.dirty && records.get(id)===d)journal(d)
       }
       return true
     }catch{
@@ -54,8 +62,8 @@ export function save(d:Local):Promise<boolean>{
 }
 let position=Promise.resolve(true)
 export function savedPosition(){return position}
-export function remember(conversationId:string,anchor:number,alignEnd:boolean){
-  position=position.then(()=>api('chat/position',{conversationId,anchor,alignEnd})).catch(()=>false)
+export function remember(conversationId:string,anchor:number,alignEnd:boolean,group=false){
+  position=position.then(()=>api(group?'groups/position':'chat/position',{conversationId,anchor,alignEnd})).catch(()=>false)
   return position
 }
 export async function flushDrafts(){

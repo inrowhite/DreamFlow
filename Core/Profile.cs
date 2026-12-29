@@ -7,10 +7,10 @@ public record Profile(string Root)
     public static Profile Current => new(Path.GetFullPath(
         Environment.GetEnvironmentVariable("DREAMFLOW_DATA") ??
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-#if ALPHA4_PREVIEW5 && DEBUG
-            "DreamFlow.Dev.Alpha4Preview5"
-#elif ALPHA4_PREVIEW5
-            "DreamFlow.Alpha4Preview5"
+#if ALPHA5_PREVIEW5 && DEBUG
+            "DreamFlow.Dev.Alpha5Preview5"
+#elif ALPHA5_PREVIEW5
+            "DreamFlow.Alpha5Preview5"
 #elif DEBUG
             "DreamFlow.Dev"
 #else

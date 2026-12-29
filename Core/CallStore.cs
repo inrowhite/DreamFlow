@@ -47,6 +47,12 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             turn.Mode!="demo" || row.OperationId!=turn.Id || owner!=new CallOwner(CallPurpose.LocalChat,"actor",Guid.Empty,
                 turn.Dependencies,turn.ConversationId,ObjectRevision:turn.Id))
             throw new InvalidDataException("会话、轮次与任务来源不匹配。");
+        var group=owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup ||
+            db.Database.GetAppliedMigrations().Contains("20261229000018_GroupReplies")
+            ? db.GroupRounds.SingleOrDefault(t=>t.TaskId==row.Id) : null;
+        if(group==null ? owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup :
+            !GroupChat.OriginMatches(db,group,row,attempt))
+            throw new InvalidDataException("群回复和任务来源不匹配。");
         return charge;
     }
 
@@ -83,6 +89,12 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
             var turn=db.ChatTurns.Find(plan.OperationId)!;
             if(turn.TaskId.HasValue) throw new CatalogError("该轮回复已受理。");
             db.Entry(turn).Property(t=>t.TaskId).CurrentValue=row.Id;
+        }
+        if(plan.Owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup)
+        {
+            var round=db.GroupRounds.Find(plan.OperationId)??throw new CatalogError("群回应已失效。");
+            if(round.TaskId.HasValue)throw new CatalogError("本条消息已发起回应。");
+            db.Entry(round).Property(t=>t.TaskId).CurrentValue=row.Id;
         }
         if(plan.Creation is {} creation)
             db.CreationJobs.Add(new(row.Id,creation.Input.Id,JsonSerializer.Serialize(creation),CreationStudio.Original(db,creation)));

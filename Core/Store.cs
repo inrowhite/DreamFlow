@@ -38,11 +38,26 @@ public sealed class Store(string file) : DbContext
     public DbSet<ChatRegeneration> ChatRegenerations => Set<ChatRegeneration>();
     public DbSet<ChatChange> ChatChanges => Set<ChatChange>();
     // 只为升级测试保留旧库读取路径。已升级的库若缺表必须报错。
+    public DbSet<ArchiveState> ArchiveStates => Set<ArchiveState>();
+    public DbSet<ArchiveOperation> ArchiveOperations => Set<ArchiveOperation>();
+    bool? archives;
+    internal bool HasArchives => archives??=Database.GetAppliedMigrations().Contains(ArchiveManagementSchema.Id);
     bool? revisions;
     internal bool HasRevisions => revisions??=Database.GetAppliedMigrations().Contains(ChatRevisionSchema.Id);
     internal IQueryable<ChatVersion> CurrentVersions => HasRevisions
         ? ChatVersions.Where(v=>ChatMessages.Any(m=>m.Id==v.MessageId && !m.Disabled) && !ChatChanges.Any(c=>c.MessageId==v.MessageId && c.Previous==v.Number))
         : ChatVersions.Where(v=>v.Number==1);
+    public DbSet<GroupIntroduction> GroupIntroductions => Set<GroupIntroduction>();
+    public DbSet<GroupRevision> GroupRevisions => Set<GroupRevision>();
+    public DbSet<GroupEntry> GroupEntries => Set<GroupEntry>();
+    public DbSet<GroupRound> GroupRounds => Set<GroupRound>();
+    public DbSet<GroupDelivery> GroupDeliveries => Set<GroupDelivery>();
+    public DbSet<GroupRoom> GroupRooms => Set<GroupRoom>();
+    public DbSet<GroupSeat> GroupSeats => Set<GroupSeat>();
+    public DbSet<GroupPost> GroupPosts => Set<GroupPost>();
+    public DbSet<GroupVersion> GroupVersions => Set<GroupVersion>();
+    public DbSet<GroupInput> GroupInputs => Set<GroupInput>();
+    public DbSet<GroupOperation> GroupOperations => Set<GroupOperation>();
     public DbSet<ChatPermit> ChatPermits => Set<ChatPermit>();
     public DbSet<ChatThread> ChatThreads => Set<ChatThread>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
@@ -109,6 +124,11 @@ public sealed class Store(string file) : DbContext
         ChatSchema.Configure(model);
         OnlineChatSchema.Configure(model);
         ChatRevisionSchema.Configure(model);
+        GroupSchema.Configure(model);
+        GroupReplySchema.Configure(model);
+        CrossGroupSchema.Configure(model);
+        GroupRequestSchema.Configure(model);
+        ArchiveManagementSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

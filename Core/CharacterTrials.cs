@@ -36,8 +36,12 @@ public sealed class CharacterTrials
     static CatalogError Changed()=>new("临时试聊、资料或授权已变化，请重新打开并核对。");
     ModelCallExecutor Engine(TrialKey key)=>key.Online?online:demo;
     static string FileFor(Profile p,TrialKey k)=>Path.Combine(p.Root,"Temp",$"character-{k.Card:N}-{k.Revision:N}-{(k.Online?1:0)}.json");
-    internal static bool Eligible(Store db,TrialKey key)=>db.CharacterCards.Find(key.Card) is {} card &&
+    internal static bool Eligible(Store db,TrialKey key)=>db.CharacterCards.Find(key.Card) is {} card && !Archives.Own(db,"card",key.Card) &&
         (card.WorldId==null || db.Worlds.Find(card.WorldId)?.Archived==false) &&
+        SameEdition(db,key);
+
+    // 暂停试聊不等于结束临时会话。恢复前也必须保留尚在有效期内的输入和历史。
+    static bool SameEdition(Store db,TrialKey key)=>
         db.CardRevisions.Where(r=>r.CardId==key.Card).OrderByDescending(r=>r.Number).FirstOrDefault()?.Id==key.Revision;
 
     // 完全退出时给每个索引单独留空目录作为删除意图。索引删除前绝不移除标记。
@@ -143,7 +147,7 @@ public sealed class CharacterTrials
                 retry=true;
                 continue;
             }
-            if(session!=null && Eligible(db,session.Key))
+            if(session!=null && SameEdition(db,session.Key))
             {
                 foreach(var entry in session.Entries)retained.Add(entry.Operation);
                 continue;
@@ -249,8 +253,8 @@ public sealed class CharacterTrials
         }
     }
 
-    static string Scope(Store db,TrialQuery q)=>CallPlan.Hash(new {q.Input.Key,q.Target,q.Fragments,
-        Revision=db.Providers.Find(q.Target.Provider)?.Revision});
+    static string Scope(Store db,TrialQuery q)=>Archives.Bind(db,"card",q.Input.Key.Card,CallPlan.Hash(new {q.Input.Key,q.Target,q.Fragments,
+        Revision=db.Providers.Find(q.Target.Provider)?.Revision}));
 
     static CallPlan Build(Store db,TrialContract contract,Billing billing,Guid operation,Guid charge)
     {
@@ -275,7 +279,7 @@ public sealed class CharacterTrials
         var request=new CompletionRequest(q.Target,quote.ProviderRevision,provider?.Address??"本机内存",lines,agent.Temperature,
             false,q.Stream && model.Streaming,false,output,false,"actor","chat",tokens);
         var selection=CallPlan.Hash(new {Scope=Scope(db,q),q.Input.Text,Operation=operation});
-        return new(operation,new(CallPurpose.CharacterTrial,"actor",book.Revision,selection,key.Card,ObjectRevision:key.Revision),
+        return new(operation,new(CallPurpose.CharacterTrial,"actor",book.Revision,selection,key.Card,ObjectRevision:key.Revision){ArchiveRevision=Archives.Epoch(db,"card",key.Card)},
             request,quote,trial:contract);
     }
 
@@ -326,6 +330,9 @@ public sealed class CharacterTrials
             if(!previews.TryGetValue(key,out var entry) || entry.Plan.OperationId!=cost.Preview ||
                 entry.Plan.Quote is not {NeedsConfirmation:true} q || q.Estimate!=cost.Estimate ||
                 q.BudgetRevision!=cost.Budget || clock()>=entry.Plan.Trial!.Expires)throw Changed();
+            using var db=new Store(profile.Database);
+            using var tx=db.ReadSnapshot();
+            Verify(db,entry.Plan,key.Online,Engine(key).Ledger);
             var token=Guid.NewGuid();
             previews[key]=entry with {Cost=token};
             return token;

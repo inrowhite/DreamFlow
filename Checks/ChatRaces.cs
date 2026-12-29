@@ -252,8 +252,14 @@ static class ChatRaces
             check(result.Charge.State=="pending" && result.Charge.Amount==null &&
                 t.State==(mode=="missing"?"applied":"failed"),"TP01 unknown usage preserved "+mode);
         }
-        var retry=chat.Page(first).Progress!;
-        var resend=new ChatSend(Key(),first,retry.MessageId,0,"",retry.Id);
+        var retryPage=chat.Page(first);
+        var retry=retryPage.Progress!;
+        var resend=new ChatSend(Key(),first,retry.MessageId,retryPage.Input.Revision,"",retry.Id);
+        var rejected=false;
+        try { chat.Send(resend with {Revision=0}); }
+        catch(CatalogError) { rejected=true; }
+        check(rejected && wire["timeout"].Count==1 && chat.Page(first).Progress?.Id==retry.Id,
+            "TP01 stale retry revision refused before dispatch");
         var manual=chat.Send(resend);
         await ChatChecks.Wait(engine,manual.TurnId!.Value);
         check(chat.Send(resend)==manual && wire["timeout"].Count==2 &&

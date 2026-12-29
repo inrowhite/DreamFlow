@@ -49,6 +49,86 @@ static class ChatIntegrityChecks
 
     internal static async Task Upgrade(Profile parent,Action<bool,string> check)
     {
+        var nineteen=Old(parent,"v19-requests",19);
+        Writes.Run(nineteen,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Group20_Change BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
+        FailUpgrade(nineteen,19,"Group20_Change",check);
+        Writes.Run(nineteen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group20_Change"));
+        Store.Initialize(nineteen);
+        Store.Initialize(nineteen);
+        check(Snapshot(nineteen,21).Length>0,"v19 retry and reopen at v21");
+        var eighteen=Old(parent,"v18-cross",18);
+        Writes.Run(eighteen,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Group19_Post BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
+        FailUpgrade(eighteen,18,"Group19_Post",check);
+        Writes.Run(eighteen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group19_Post"));
+        Store.Initialize(eighteen);
+        Store.Initialize(eighteen);
+        check(Snapshot(eighteen,21).Length>0,"v18 retry and reopen at v21");
+
+        var seventeen=Old(parent,"v17-group",17);
+        Writes.Run(seventeen,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Group18_Post BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
+        FailUpgrade(seventeen,17,"Group18_Post",check);
+        Writes.Run(seventeen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group18_Post"));
+        Store.Initialize(seventeen);
+        Store.Initialize(seventeen);
+        check(Snapshot(seventeen,21).Length>0,"v17 retry and reopen at v21");
+
+        var source16=Old(parent,"v16-history",16);
+        var sixteen=source16;
+        Guid privateRoom;
+        using(var demo=new ModelCallExecutor(sixteen,new MockCompletions()))
+        {
+            using var bitmap=new SKBitmap(10,10);
+            bitmap.Erase(SKColors.DarkSlateBlue);
+            using var bytes=bitmap.Encode(SKEncodedImageFormat.Png,100);
+            var avatar=await new Images(sixteen).Import(new MemoryStream(bytes.ToArray()));
+            var prototype=new People(sixteen).Apply(new(Key(),Guid.Empty,"prototype",Name:"旧稿",Outfit:new("蓝","",avatar.Id,null,[])));
+            var service=new PrivateChat(demo);
+            privateRoom=service.Open(new(Key(),new People(sixteen).Read().Revision,prototype,"旧友",true));
+            await ChatChecks.Wait(demo,service.Send(ChatChecks.Say(service,privateRoom,"原有问题")).TurnId!.Value);
+            var reply=service.Page(privateRoom).Items.Last();
+            service.Revise(new(Key(),privateRoom,new(reply.Id,1,0,2)));
+            service.Edit(new(Key(),privateRoom,1,"保留草稿",2));
+            service.Position(new(privateRoom,1,false));
+        }
+        Writes.Run(sixteen,db=>{
+            var origin=db.Charges(false).Single().Details;
+            var key=Key();
+            var charge=origin with {Origin=null,Quote=origin.Quote with {Request=origin.Quote.Request with {Id=key}}};
+            db.Charges(true).Add(new Charge(key,new DateOnly(2026,12,29),JsonSerializer.Serialize(charge),"pending","合成待核"));
+            return db.Database.ExecuteSqlRaw("CREATE TRIGGER Group17_Post BEFORE INSERT ON Settings BEGIN SELECT 1; END");
+        });
+        // 旧库保留原样，迁移失败、修复和重开只在独立副本验证。
+        var seed16=Backup.Create(source16);
+        var before16=Snapshot(source16,16);
+        sixteen=new Profile(Path.Combine(parent.Root,"v16-copy"));
+        foreach(var directory in new[]{"Database","Resources","Backups","Temp"})
+            Directory.CreateDirectory(Path.Combine(sixteen.Root,directory));
+        foreach(var folder in new[]{"Database","Resources"})
+        foreach(var file in Directory.EnumerateFiles(Path.Combine(seed16,folder),"*",SearchOption.AllDirectories))
+        {
+            var dest=Path.Combine(sixteen.Root,Path.GetRelativePath(seed16,file));
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.Copy(file,dest);
+        }
+        FailUpgrade(sixteen,16,"Group17_Post",check);
+        Writes.Run(sixteen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group17_Post"));
+        var v16=Snapshot(sixteen,16);
+        using(var oldDb=new Store(sixteen.Database))
+        {
+            var user=oldDb.Instances.Single(i=>i.CardRevisionId==null);
+            Store.Initialize(sixteen);
+            using var upgraded=new Store(sixteen.Database);
+            using var demo=new ModelCallExecutor(sixteen,new MockCompletions());
+            var service=new PrivateChat(demo);
+            check(v16==Snapshot(sixteen,21) && upgraded.Instances.Single(i=>i.CardRevisionId==null)==user &&
+                upgraded.ChatChanges.Count()==1 && upgraded.Charges(true).Single().State=="pending" &&
+                service.Page(privateRoom) is {Items.Length:1,Input:{Text:"保留草稿",Anchor:1,AlignEnd:false}} &&
+                service.Retired(privateRoom,null).Single().Avatar==upgraded.Assets.Single().Id &&
+                !upgraded.GroupRooms.Any(),"v16 to v21 keeps private revision, identity, media, pending charge, draft and anchor");
+        }
+        Backup.Verify(Backup.Create(sixteen));
+        check(Snapshot(source16,16)==before16,"v16 original intact after upgrade of independent copy");
+
         var old=Old(parent,"v12-sql",12);
         Writes.Run(old,db=>{
             Workspace.Write(db,"probe","preserved");
@@ -88,7 +168,7 @@ static class ChatIntegrityChecks
         Store.Initialize(p);
         using var local=new ModelCallExecutor(p,new MockCompletions());
         var page=new PrivateChat(local).Page(room);
-        check(Snapshot(p,16)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
+        check(Snapshot(p,21)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
             page.Items[1].Avatar==art.Id && (await new Images(p).Read(art.Id,false)).Bytes.SequenceEqual(encoded.ToArray()),
             "populated v13 upgrade keeps transcript, draft, cursor, read mark, resources, operations and both ledgers");
         Backup.Verify(Backup.Create(p));
@@ -105,8 +185,8 @@ static class ChatIntegrityChecks
             Writes.Run(prior,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Chat15_Source"));
             var snapshot=Snapshot(prior,14);
             Store.Initialize(prior);
-            check(Snapshot(prior,16)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
-                "v14 to v16 preserves both sides, draft, operations, calls and charges");
+            check(Snapshot(prior,21)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
+                "v14 to v21 preserves both sides, draft, operations, calls and charges");
             Backup.Verify(Backup.Create(prior));
         }
 
@@ -123,7 +203,7 @@ static class ChatIntegrityChecks
             Writes.Run(fifteen,db=>db.Database.ExecuteSqlRaw("DROP TABLE ChatChanges"));
             var saved=Snapshot(fifteen,15);
             Store.Initialize(fifteen);
-            check(Snapshot(fifteen,16)==saved && chat.Page(id15) is {Input.Anchor:1,OnlineInput.Text:"在线草稿",Items.Length:2},
+            check(Snapshot(fifteen,21)==saved && chat.Page(id15) is {Input.Anchor:1,OnlineInput.Text:"在线草稿",Items.Length:2},
                 "v15 history, read position, separate online draft and ledger survive retry");
         }
         var orphan=Old(parent,"v15-orphan",15);

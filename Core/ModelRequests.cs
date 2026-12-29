@@ -5,14 +5,22 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat, CharacterTrial }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat, CharacterTrial, LocalGroup, OnlineGroup }
 
-public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control);
+public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ArchiveRevision {get;init;}
+}
 public record ProfileScope(Guid WorldId,Guid BranchId,Guid InstanceId,Guid[] Viewers);
 public record ProfileSource(ProfileScope Scope,Guid WorldRevision,Guid BranchRevision,long Generation,
     Guid CardRevision,Guid LatestRevision,Participant[] Participants,Guid[] Fragments,long[] Disclosures);
 public record CallOwner(CallPurpose Purpose,string AgentId,Guid AgentRevision,string Selection,
-    Guid? ObjectId=null,ProfileSource? Source=null,Guid? ObjectRevision=null);
+    Guid? ObjectId=null,ProfileSource? Source=null,Guid? ObjectRevision=null)
+{
+    [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? ArchiveRevision {get;init;}
+}
 public record CallOrigin(Guid OperationId,Guid TaskId,Guid AttemptId,Guid ResultId,CallOwner Owner,string Approval);
 internal record CallReceipt(string Outcome,string Notice,Meter? Usage,string? ProviderRequestId,string BodyHash,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] int? SavedChars=null)
@@ -65,6 +73,11 @@ internal sealed class CallPlan
 
     internal void Verify(Store db,bool online,Billing? ledger=null)
     {
+        if(Owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup)
+        {
+            GroupChat.Verify(db,this,online,ledger);
+            return;
+        }
         if(Owner.Purpose==CallPurpose.CharacterTrial)
         {
             CharacterTrials.Verify(db,this,online,ledger);
@@ -116,6 +129,8 @@ internal sealed class CallPlan
 
     internal static bool Current(Store db,CallOwner owner,Quote quote)
     {
+        if(owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup)
+            return (quote.Request.Provider!=Guid.Empty)==(owner.Purpose==CallPurpose.OnlineGroup) && GroupChat.Current(db,owner);
         if(owner.Purpose==CallPurpose.OnlineChat)
             return quote.Request.Provider!=Guid.Empty && PrivateChat.Current(db,owner);
         if(owner.Purpose==CallPurpose.LocalChat)
@@ -126,6 +141,7 @@ internal sealed class CallPlan
             r.Provider!=Guid.Empty && db.Providers.Find(r.Provider)?.Revision!=quote.ProviderRevision) return false;
         if(owner.Purpose==CallPurpose.CharacterTrial)
             return owner.ObjectId is Guid card && owner.ObjectRevision is Guid revision &&
+                owner.ArchiveRevision==Archives.Epoch(db,"card",card) &&
                 CharacterTrials.Eligible(db,new(card,revision,r.Provider!=Guid.Empty));
         if (owner.Source is not { } source) return true;
         try { return Hash(ProfileContext.Resolve(db,source.Scope,r.Provider).Source)==Hash(source); }
@@ -145,13 +161,17 @@ internal static class ProfileContext
             subject.BranchId!=branch.Id || scope.Viewers is not {Length:>0})
             throw new CatalogError("任务归属、控制权或服务已失效。");
         var viewers=scope.Viewers.Order().ToArray();
+        if(Archives.Paused(db,subject) || db.Instances.Where(i=>viewers.Contains(i.Id)).ToArray().Any(i=>Archives.Paused(db,i)))
+            throw new CatalogError("人物已归档，请重新选择。");
         var visible=CharacterProfiles.Select(db,new(People.Revision(db),world.Id,branch.Id,subject.Id,viewers,provider));
         if (visible.Length==0) throw new CatalogError("没有共同获准的可用资料。");
         var card=db.CardRevisions.Find(revision)!.CardId;
         var latest=db.CardRevisions.Where(c=>c.CardId==card).OrderByDescending(c=>c.Number).First().Id;
         var ids=visible.Select(x=>x.Id).ToArray();
         var participants=db.Instances.Where(i=>i.Id==subject.Id || viewers.Contains(i.Id)).OrderBy(i=>i.Id)
-            .Select(i=>new Participant(i.Id,i.Revision,i.AuthorizationRevision,i.Control)).ToArray();
+            .ToArray().Select(i=>new Participant(i.Id,i.Revision,i.AuthorizationRevision,i.Control){
+                ArchiveRevision=i.CardRevisionId is Guid key?Archives.Epoch(db,"card",db.CardRevisions.Find(key)!.CardId):null
+            }).ToArray();
         var grants=CharacterProfiles.Active(db).Where(d=>d.SubjectId==subject.Id && ids.Contains(d.FragmentId) &&
             viewers.Contains(d.ViewerId)).Select(d=>d.Id).OrderBy(id=>id).ToArray();
         return (new(scope with {Viewers=viewers},world.Revision,branch.Revision,branch.Generation,revision,latest,

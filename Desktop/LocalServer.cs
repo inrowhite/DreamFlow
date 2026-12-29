@@ -22,12 +22,14 @@ sealed class LocalServer : IDisposable
     internal readonly ChatSmoke.TrialTransport? TrialTest;
     readonly ModelCallExecutor onlineCalls;
     readonly System.Threading.Timer expiry;
+    readonly GroupChat group;
     readonly ModelGateway gateway;
     readonly ModelGateway online;
     sealed class SmokeResponse(Profile fixture) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
+            if(request.RequestUri?.Host=="group.invalid")return GroupSmoke.OnlineResponse(fixture,request,token);
             if(request.RequestUri?.Host=="chat.invalid")return PrivateReply(request,token);
             if (request.RequestUri?.Host!="api.deepseek.com") throw new InvalidOperationException();
             return Delayed(token);
@@ -107,7 +109,17 @@ sealed class LocalServer : IDisposable
         app.MapGet("/api/workspace", () => Workspace.Read(profile));
         var worlds = new Worlds(profile);
         app.MapGet("/api/worlds", worlds.List);
-        app.MapPost("/api/worlds", (WorldCommand command) => worlds.Apply(command));
+        app.MapPost("/api/worlds", (WorldCommand command) => command.Action is "archive" or "restore"
+            ? throw new CatalogError("请先查看归档或恢复影响。") : worlds.Apply(command));
+        var archives=new Archives(profile);
+        app.MapPost("/api/archive/preview",(ArchiveTarget target)=>archives.Preview(target));
+        app.MapPost("/api/archive/status",(ArchiveCommand command)=>archives.Status(command));
+        app.MapPost("/api/archive/apply",async (ArchiveCommand command,IHubContext<Changes> events)=>{
+            var result=archives.Apply(command);
+            await events.Clients.All.SendAsync("archive");
+            await events.Clients.All.SendAsync("chat");
+            return result;
+        });
         var people = new People(profile);
         app.MapGet("/api/people", () => people.Read());
         app.MapGet("/api/identity", () => people.Read(true));
@@ -162,6 +174,77 @@ sealed class LocalServer : IDisposable
         trial.MapPost("/stop",(TrialSend input)=>trials.Stop(input));
         var chat=new PrivateChat(simulationCalls,NotifyChat,onlineCalls);
         chat.Recover();
+        group=new GroupChat(profile,simulationCalls,NotifyChat,onlineCalls);
+        group.Recover();
+        var groups=app.MapGroup("/api/groups");
+        groups.MapGet("/spaces",group.Spaces);
+        groups.MapGet("/cross",(string path,Guid? world,Guid? branch)=>group.Cross(path,world,branch));
+        groups.MapPost("/cross-preview",(CrossOpen cmd)=>new {proof=group.PreviewCross(cmd)});
+        groups.MapPost("/cross-open",async (CrossOpen cmd)=>{
+            var id=group.OpenCross(cmd);
+            await NotifyChat();
+            return new {id};
+        });
+        groups.MapPost("/cross-status",(CrossOpen cmd)=>group.CrossStatus(cmd));
+        groups.MapPost("/private",async (MemberChat cmd)=>{
+            var id=group.OpenPrivate(cmd);
+            await NotifyChat();
+            return new {id};
+        });
+        groups.MapPost("/{id:guid}/immersive/{value:bool}",(Guid id,bool value)=>group.Display(id,value));
+        groups.MapGet("/worlds",group.Sources);
+        groups.MapGet("/plan",(Guid world,Guid? branch)=>group.Plan(world,branch));
+        groups.MapPost("/open",async (OpenGroup cmd)=>{
+            var id=group.Open(cmd);
+            await NotifyChat();
+            return new {id};
+        });
+        groups.MapPost("/open-status",(OpenGroup cmd)=>group.OpenStatus(cmd));
+        groups.MapGet("/{id:guid}",(Guid id,long? before,long? after)=>group.Page(id,before,after??0));
+        groups.MapGet("/{id:guid}/member/{member:guid}",(Guid id,Guid member)=>group.ProfileFor(id,member));
+        groups.MapGet("/{id:guid}/settings",(Guid id)=>group.Options(id));
+        groups.MapPost("/change",async (GroupChange cmd)=>{
+            var result=group.Change(cmd);
+            await NotifyChat();
+            return result;
+        });
+        groups.MapPost("/change-status",(GroupChange cmd)=>group.ChangeStatus(cmd));
+        groups.MapGet("/{id:guid}/preview",(Guid id)=>group.Preview(id));
+        groups.MapPost("/display",(ChatDisplayEdit edit)=>group.Display(edit));
+        groups.MapPost("/preview",(GroupQuery query)=>group.PreviewRequest(query));
+        groups.MapPost("/dismiss",(GroupDismiss cmd)=>group.Dismiss(cmd));
+        groups.MapPost("/cost",(ChatCost input)=>new {id=group.ApproveCost(input)});
+        groups.MapPost("/{id:guid}/revoke",(Guid id)=>group.Revoke(id));
+        groups.MapGet("/{id:guid}/messages/{message:guid}",(Guid id,Guid message)=>group.Record(id,message));
+        groups.MapGet("/{id:guid}/disabled",(Guid id)=>group.Disabled(id));
+        groups.MapGet("/{id:guid}/candidate",(Guid id)=>new {item=group.Candidate(id)});
+        groups.MapPost("/impact",(ChatRevision edit)=>group.Impact(edit));
+        groups.MapPost("/revise",(ChatRevision edit)=>group.Revise(edit));
+        groups.MapPost("/revision-status",(ChatRevision edit)=>group.RevisionStatus(edit));
+        groups.MapPost("/discard",(GroupStop cmd)=>group.Discard(cmd));
+        groups.MapPost("/respond",(GroupRespond cmd)=>group.Respond(cmd));
+        groups.MapPost("/response-status",(GroupRespond cmd)=>group.ResponseStatus(cmd));
+        groups.MapPost("/stop",(GroupStop cmd)=>group.Stop(cmd));
+        groups.MapPost("/read",(ChatRead cmd)=>group.MarkRead(cmd));
+        groups.MapPost("/position",(ChatPosition input)=>group.Position(input));
+        groups.MapPost("/input",(ChatEdit input)=>group.Edit(input));
+        groups.MapPost("/status",(GroupSend input)=>group.Status(input));
+        groups.MapPost("/send",async Task<IResult> (GroupSend cmd)=>{
+            Guid id;
+            try { id=group.Send(cmd); }
+            catch(CatalogError error){return Results.BadRequest(new {error=error.Message,code="chat_rejected"});}
+            await NotifyChat();
+            return Results.Ok(new {id});
+        });
+        groups.MapGet("/{id:guid}/copies",(Guid id)=>{
+            group.Require(id);
+            return DraftJournal.ChatCopies(profile,id);
+        });
+        groups.MapPost("/{id:guid}/copies/{copy:guid}/discard",(Guid id,Guid copy)=>{
+            group.Require(id,true);
+            DraftJournal.DiscardChat(profile,id,copy);
+            return true;
+        });
         var chats=app.MapGroup("/api/chat");
         chats.MapGet("/{id:guid}/messages/{message:guid}",(Guid id,Guid message)=>chat.Record(id,message));
         chats.MapPost("/impact",(ChatRevision input)=>chat.Impact(input));
@@ -173,12 +256,13 @@ sealed class LocalServer : IDisposable
         chats.MapPost("/revoke",(ChatChoice input)=>chat.Revoke(input.ConversationId));
         chats.MapPost("/cost",(ChatCost cost)=>new {cost=chat.ApproveCost(cost)});
         chats.MapPost("/preview",(ChatQuery query)=>chat.Preview(query));
-        chats.MapGet("/list",()=>new {items=chat.List(),last=chat.Last(),enter=chat.EnterSends()});
+        chats.MapGet("/list",group.Conversations);
         chats.MapPost("/shortcut",([Microsoft.AspNetCore.Mvc.FromBody] bool enter)=>chat.SetEnter(enter));
         chats.MapGet("/{id:guid}",(Guid id,long? before,long? after)=>chat.Page(id,before,after??0));
         chats.MapPost("/open",(OpenChat input)=>new {id=chat.Open(input)});
-        chats.MapGet("/{id:guid}/copies",(Guid id)=>DraftJournal.ChatCopies(profile,id));
+        chats.MapGet("/{id:guid}/copies",(Guid id)=>{chat.Require(id);return DraftJournal.ChatCopies(profile,id);});
         chats.MapPost("/{id:guid}/copies/{copy:guid}/discard",(Guid id,Guid copy)=>{
+            chat.Require(id,true);
             DraftJournal.DiscardChat(profile,id,copy);
             return new {removed=true};
         });
@@ -363,8 +447,10 @@ sealed class LocalServer : IDisposable
     public void Dispose()
     {
         expiry.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        group.BeginShutdown();
         simulationCalls.Dispose();
         onlineCalls.Dispose();
+        group.Dispose();
         gateway.Dispose();
         online.Dispose();
         app.StopAsync().GetAwaiter().GetResult();

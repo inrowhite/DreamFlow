@@ -36,16 +36,17 @@ public sealed partial class PrivateChat
         var w=db.Worlds.Find(b.WorldId)!;
         var actor=db.Instances.Find(room.ActorId)!;
         var user=db.Instances.Find(room.UserId)!;
-        if(w.Archived || actor.Control!="agent" || user.Control!="user") return "";
+        if(w.Archived || Archives.Own(db,"private",room.Id) || Archives.Paused(db,actor) || actor.Control!="agent" || user.Control!="user" ||
+            LifeContact.Evaluate(db,b.Id,actor,user).Clock==null) return "";
         var members=db.ConversationMembers.Where(m=>m.ConversationId==room.Id).OrderBy(m=>m.Id)
             .Select(m=>new{m.Id,m.InstanceId}).ToArray();
         var relations=db.InitialRelations.Where(r=>r.FromId==actor.Id && r.ToId==user.Id ||
             r.FromId==user.Id && r.ToId==actor.Id).OrderBy(r=>r.Id).ToArray();
-        return CallPlan.Hash(new {b.Id,b.Revision,b.Generation,w.Archived,room.ActorId,room.UserId,
+        return Archives.Bind(db,"private",room.Id,CallPlan.Hash(new {b.Id,b.Revision,b.Generation,w.Archived,room.ActorId,room.UserId,
             actor.CardRevisionId,actor.AuthorizationRevision,actor.EnvironmentId,actor.Alias,
             Identity=user.AuthorizationRevision,Me=Myself(db,user),user.Participation,
             UserEnvironment=user.EnvironmentId,Epoch=runtime?db.ChatStates.Find(actor.Id)?.Epoch??0:0,
-            members,relations,room.Label});
+            members,relations,room.Label}));
     }
 
     static bool Current(Store db,ChatThread room,ChatTurn turn) =>
@@ -126,6 +127,7 @@ public sealed partial class PrivateChat
     // 查询仍然未知时，只有显式放弃才能销毁未消费的在线预览。
     // 与输入提交共用写入锁。若原请求已经抢先提交，只报告该操作已生效。
     public ChatStatus Withdraw(ChatSend command)=>Writes.Run(profile,db=>{
+        Room(db,command.ConversationId);
         if(command.Mode!="online" || command.Preview is not Guid id || command.OperationId==Guid.Empty)throw Changed();
         if(Replay(db,command.OperationId,CallPlan.Hash(command)) is Guid prior)return new ChatStatus("committed",prior);
         lock(previews)
@@ -170,7 +172,7 @@ public sealed partial class PrivateChat
             }
             else if(command.Retry is Guid previous)
             {
-                if(old==null || Regeneration(db,old)!=null || old.Mode!=mode || old.Id!=previous || old.MessageId!=command.MessageId ||
+                if(input.Revision!=command.Revision || old==null || Regeneration(db,old)!=null || old.Mode!=mode || old.Id!=previous || old.MessageId!=command.MessageId ||
                     old.State is not ("failed" or "stopped" or "stale") || command.Text!="" ||
                     old.TaskId is Guid job && CallStore.NeedsReview(db,job) ||
                     db.ChatMessages.Find(old.MessageId)!.Disabled || old.History!=room.History) throw Changed();

@@ -8,7 +8,7 @@ export type Quote={providerRevision:string,budgetRevision:string,service:string,
   estimate:number,needsConfirmation:boolean,
   price:{accounting:string,currency:string,rate:number,input:number,output:number,cache:number|null,kind:string}}
 export type Entry={id:string,day:string,state:string,outcome:string,tokens:Meter|null,amount:number|null,
-  durationMs:number|null,details:{started:string,quote:Quote,origin?:{taskId:string,owner:{purpose:string,objectId?:string}}}}
+  durationMs:number|null,details:{started:string,quote:Quote,origin?:{taskId:string,owner:{purpose:string,objectId?:string,objectRevision?:string}}}}
 export type Report={day:string,budget:Budget,today:Totals,month:Totals,entries:Entry[],incomplete:boolean}
 export type Model={modelId:string,context:number,output:number,pricing:string,currency:string,streaming:boolean,structured:boolean}
 export type Provider={thinkingModes:Record<string,string>,id:string,revision:string,configured:boolean,

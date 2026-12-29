@@ -268,6 +268,12 @@ sealed class Shell : Form
         throw new InvalidOperationException();
     }
 
+    public async Task VerifyGroup(bool restart,LocalServer server)
+    {
+        await GroupSmoke.Run(this,Expect,profile,restart,server);
+        await LeaveWindow(true);
+    }
+
     public async Task VerifyChat(bool restart,LocalServer server)
     {
         await ChatSmoke.Run(this,Expect,profile,restart,server);

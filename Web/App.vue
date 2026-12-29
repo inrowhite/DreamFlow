@@ -23,7 +23,7 @@ const pages = [
   ['世界', '我的世界', '还没有世界', '新建世界，或从已有的设定复制。'],
   ['角色', '角色图鉴', '还没有角色', '从一个名字开始，创建角色原型。'],
   ['小说', '我的书架', '还没有作品', '章节编辑与定稿将在写作模块开放。'],
-  ['聊天', '私聊', '还没有会话', '从角色图鉴开始私聊。'],
+  ['聊天', '会话', '还没有会话', '新建群聊或从角色图鉴开始私聊。'],
   ['记忆', '记忆管理', '还没有记忆', '记录与来源审核暂未开放。'],
   ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
 ]
@@ -53,6 +53,9 @@ async function beginPerson(){
   peoplePage.value?.createFromIdea()
 }
 const selectedWorld = computed(()=>catalog.value.find(w=>w.id===ui.active))
+async function prepareArchive(){
+  return await flush() && await (window.flushChat?.()??true)
+}
 function title(id:number|string) {
   return typeof id==='number' ? pages[id][1] : catalog.value.find(w=>w.id===id)?.settings.name ?? '世界暂不可用'
 }
@@ -150,7 +153,7 @@ async function backup() {
         <div v-if="module!==3" class="browse" title="仅切换浏览位置，不会更改手稿目标或后台分支">
           <span>浏览范围</span>
         <select aria-label="浏览世界" :value="view.world" @change="browse(($event.target as HTMLSelectElement).value)">
-          <option v-for="world in worlds" :value="world.id" :key="world.id">{{ world.name }}</option>
+          <option v-for="world in worlds" :value="world.id" :key="world.id" :disabled="catalog.some(w=>w.id===world.id && w.archived)">{{ world.name }}</option>
         </select>
         <select aria-label="浏览分支" v-model="view.branch" :disabled="current.branches.length<2">
           <option v-for="b in current.branches" :value="b.id" :key="b.id">{{ b.name }}</option>
@@ -206,9 +209,9 @@ async function backup() {
           </section>
         </div>
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
-          :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" @open="open" @launch="launch" @begin-person="beginPerson"/>
-        <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
-        <ChatPage @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" @people="open(1)" @notes="ui.panel=!ui.panel"/>
+          :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" :prepare-archive="prepareArchive" @open="open" @launch="launch" @begin-person="beginPerson"/>
+        <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :prepare-archive="prepareArchive" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
+        <ChatPage @catalog="refresh" @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" @worlds="open(0)" @people="open(1)" @notes="ui.panel=!ui.panel"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>

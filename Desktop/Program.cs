@@ -11,7 +11,8 @@ static class Program
         ApplicationConfiguration.Initialize();
         bool probe = args.Contains("--smoke-reopen");
         bool chatOnly = args.Contains("--chat-smoke");
-        bool smoke = probe || chatOnly || args.Contains("--smoke");
+        bool group = args.Contains("--group-child");
+        bool smoke = group || probe || chatOnly || args.Contains("--smoke");
         try
         {
             if (!File.Exists(Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html")))
@@ -21,6 +22,11 @@ static class Program
                 else MessageBox.Show(message, "DreamFlow");
                 return 4;
             }
+            if(args is ["--archive-smoke"])return GroupSmoke.ArchiveLaunch();
+            if(args is ["--group-online-smoke"])return GroupSmoke.OnlineLaunch();
+            if(args is ["--cross-smoke"])return GroupSmoke.CrossLaunch();
+            if(args is ["--group-smoke"] or ["--group-reply-smoke"])return GroupSmoke.Launch(args[0]=="--group-reply-smoke");
+            if(group)return Run(GroupSmoke.Child(),true,args.Contains("--restart"),group:true);
             if (probe) return Run(ReopenSmoke.ProfileForChild(), true, probe: true);
             if(smoke)
             {
@@ -51,17 +57,26 @@ static class Program
         }
         catch (Exception e)
         {
-            if (smoke) Console.Error.WriteLine(e.GetType().Name);
+            if(group)GroupFailure(e);
+            else if (smoke) Console.Error.WriteLine(e.GetType().Name);
             else if (BackupSpaceException.Matches(e)) MessageBox.Show("升级空间不足，请释放磁盘空间后重新启动。", "DreamFlow");
             else MessageBox.Show("启动失败。请检查数据目录权限、剩余空间及数据库版本。", "DreamFlow");
             return 1;
         }
     }
 
+    static void GroupFailure(Exception error)
+    {
+        // 仅合成桌面用例记录租约和异常栈，不写异常正文、命令或用户路径。
+        Console.Error.WriteLine($"group fixture={Environment.GetEnvironmentVariable("DREAMFLOW_GROUP_SMOKE")} pid={Environment.ProcessId}");
+        for(Exception? e=error;e!=null;e=e.InnerException)
+            Console.Error.WriteLine($"{e.GetType().Name} hr={e.HResult:X8} {new System.Diagnostics.StackTrace(e,false)}");
+    }
+
     static FileStream Acquire(Profile profile, bool probe = false) => File.Open(Path.Combine(profile.Root, ".instance"),
         probe ? FileMode.Open : FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
 
-    static int Run(Profile profile, bool smoke, bool restart = false, bool probe = false, bool first = false, bool chat=false)
+    static int Run(Profile profile, bool smoke, bool restart = false, bool probe = false, bool first = false, bool chat=false, bool group=false)
     {
         FileStream lease;
         try
@@ -79,12 +94,14 @@ static class Program
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
+            if(group)GroupFailure(error);
             if (!smoke) MessageBox.Show(error is UnauthorizedAccessException
                 ? "无法访问资料目录。请检查当前账户的文件夹读写权限，再重新打开 DreamFlow。"
                 : "无法使用资料目录。请检查目录位置、磁盘连接与剩余空间，再重新打开 DreamFlow。", "DreamFlow");
             return probe && error is UnauthorizedAccessException ? 5 : 2;
         }
         using var guard = lease;
+        if(group)Console.WriteLine($"group pid={Environment.ProcessId} lease=exclusive");
         if (probe) return 3; // 探针意外取得独占锁时立即失败，绝不初始化或打开资料库。
         if (smoke)
         {
@@ -95,7 +112,7 @@ static class Program
         CharacterTrials.Cleanup(profile,false);
         new Billing(profile).Recover();
         new Billing(profile,online:true).Recover();
-        if (smoke && !restart && !first && !chat)
+        if (smoke && !restart && !first && !chat && !group)
         {
             using var seed = new Store(profile.Database);
             Workspace.Write(seed, "window", "{bad");
@@ -115,7 +132,7 @@ static class Program
         using var activation = new InstanceActivation(profile);
         int result = 1;
         int scriptErrors=0,unhandled=0;
-        using var timeout = new System.Windows.Forms.Timer { Interval = 120000 };
+        using var timeout = new System.Windows.Forms.Timer { Interval = group && Environment.GetCommandLineArgs().Contains("--archive-child") ? 300000 : 120000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
 
@@ -206,7 +223,8 @@ static class Program
                     (window.DeviceDpi.ToString() != expected ||
                      double.Parse(ratio, System.Globalization.CultureInfo.InvariantCulture) != window.DeviceDpi / 96.0))
                     throw new InvalidOperationException("DPI mismatch");
-                if(chat) await window.VerifyChat(restart,server);
+                if(group) await window.VerifyGroup(restart,server);
+                else if(chat) await window.VerifyChat(restart,server);
                 else if (first) await window.VerifyFirstRun();
                 else if (restart)
                 {
@@ -223,6 +241,7 @@ static class Program
             {
                 result = 1;
                 if (window.IsDisposed) return;
+                if(group)GroupFailure(error);
                 if (smoke) Console.Error.WriteLine(error.GetType().Name + " " + new System.Diagnostics.StackTrace(error, true).GetFrame(0)?.GetFileLineNumber());
                 else MessageBox.Show("界面加载失败。请检查资料版本、WebView2 运行环境和目录权限，再重新打开。", "DreamFlow");
                 window.Stop();

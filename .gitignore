@@ -38,3 +38,6 @@ appsettings.*.json
 /DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.1-Kimi.md
 /DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.2-3-Kimi.md
 /DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.5-Kimi.md
+
+# alpha.5 本机分轮指令含工作区路径，公开仓库保留计划与验收结论
+/DreamFlow-Alpha5-Preview[1-5]-Prompt.md

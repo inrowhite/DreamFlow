@@ -6,6 +6,7 @@ internal static class PeopleBranches
     internal static Dictionary<Guid,Guid> CopyCards(Store db, Guid source, Guid target)
     {
         var cards = db.CharacterCards.Where(c => c.WorldId == source).ToArray();
+        foreach(var card in cards)Archives.RequireCard(db,card.Id);
         var mapped = cards.ToDictionary(c => c.Id, _ => Guid.NewGuid());
         foreach (var card in cards)
         {
@@ -26,6 +27,31 @@ internal static class PeopleBranches
         return ids;
     }
 
+    // 建群副本只复制实际固定的稿件，每个来源卡建立新的可编辑目标卡。
+    internal static Dictionary<Guid,Guid> CopyFixed(Store db,Branch source)
+    {
+        var versions=db.CardRevisions.Where(r=>db.Instances.Any(i=>i.BranchId==source.Id && i.CardRevisionId==r.Id)).ToArray();
+        var cards=new Dictionary<Guid,Guid>();
+        var ids=new Dictionary<Guid,Guid>();
+        foreach(var v in versions)
+        {
+            Archives.RequireCard(db,v.CardId);
+            if(!cards.TryGetValue(v.CardId,out var card))
+            {
+                cards[v.CardId]=card=Guid.NewGuid();
+                db.CharacterCards.Add(db.CharacterCards.Find(v.CardId)! with {Id=card});
+                Visuals.Copy(db,v.CardId,card,"card","card");
+            }
+            ids[v.Id]=Guid.NewGuid();
+            db.CardRevisions.Add(v with {Id=ids[v.Id],CardId=card,SourceRevisionId=v.Id});
+        }
+        var keys=ids.Keys.ToArray();
+        foreach(var f in db.ProfileFragments.Where(f=>keys.Contains(f.RevisionId)).ToArray())
+            db.ProfileFragments.Add(f with {Id=Guid.NewGuid(),RevisionId=ids[f.RevisionId],SourceFragmentId=f.Id,
+                LocalOnly=true,ProviderId=null,ProviderRevision=null});
+        return ids;
+    }
+
     internal static void Initialize(Store db, World world, Branch branch, Branch? origin, Dictionary<Guid,Guid>? revisions)
     {
         var environments = db.LifeEnvironments.Local.Where(e => e.BranchId == branch.Id).ToArray();
@@ -42,12 +68,14 @@ internal static class PeopleBranches
         var ids = originals.ToDictionary(i => i.Id, _ => Guid.NewGuid());
         foreach (var i in originals)
         {
+            if(Archives.Paused(db,i))throw new CatalogError("来源分支含已归档人物版本，请先恢复。");
             Visuals.Copy(db,i.Id,ids[i.Id],"instance","instance");
             db.Instances.Add(i with
             {
                 Id=ids[i.Id], BranchId=branch.Id, WorldId=branch.WorldId, Purpose=branch.Purpose, SourceInstanceId=i.Id,
                 EnvironmentId=i.EnvironmentId == null ? null : environments.Single(e => e.SourceEnvironmentId == i.EnvironmentId).Id,
                 CardRevisionId=i.CardRevisionId is Guid r && revisions != null ? revisions[r] : i.CardRevisionId,
+                Notes=revisions!=null && world.Id==origin.WorldId && i.CardRevisionId!=null ? "" : i.Notes,
                 Revision=Guid.NewGuid(), AuthorizationRevision=Guid.NewGuid(), Control=i.CardRevisionId == null ? "user" : "agent"
             });
         }

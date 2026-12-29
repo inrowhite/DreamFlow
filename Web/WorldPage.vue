@@ -1,15 +1,29 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import CreationStudio from './CreationStudio.vue'
-import { Sparkles, Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, X } from '@lucide/vue'
+import ArchiveDialog from './ArchiveDialog.vue'
+import { Sparkles, Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, Trash2, X } from '@lucide/vue'
 import ImageField from './ImageField.vue'
-import { api } from './service'
+import { api, connected } from './service'
 import { legacy, type World, type Branch } from './context'
 import type { initial, WorldDraft } from './layout'
 
 const props=defineProps<{worlds:World[];current?:World;ui:ReturnType<typeof initial>;
-  loading:boolean;error:string;refresh:()=>Promise<void>}>()
+  loading:boolean;error:string;refresh:()=>Promise<void>;prepareArchive:()=>Promise<boolean>}>()
 const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[]}>()
+const occupants=ref<Record<string,{name:string;environment:string|null;shared:string[]}[]>>({})
+watch(()=>props.current,async world=>{
+  occupants.value={}
+  if(!world?.isSpace || world.archived)return
+  for(const b of world.branches){
+    try{
+      const plan=await api('groups/cross?path=reuse&world='+world.id+'&branch='+b.id)
+      if(props.current!==world)return
+      occupants.value[b.id]=[...plan.people.filter((p:{existing:boolean})=>p.existing),
+        {name:'我 · '+plan.me.name,environment:plan.home,shared:plan.shared}]
+    }catch{if(props.current!==world)return}
+  }
+},{immediate:true})
 const filters=['全部世界','最近使用','主世界','平行世界','跨界空间','已归档']
 const filter=ref(0)
 const search=ref('')
@@ -36,8 +50,26 @@ const saving=ref(false), uploading=ref(false)
 const failure=ref('')
 const conflict=ref(false)
 const notice=ref('')
+const archive=ref<InstanceType<typeof ArchiveDialog>>()
+function manage(action:'archive'|'restore'|'delete'){
+  const w=props.current
+  if(!w || props.error || !connected.value)return
+  archive.value?.open('world',w.id,action,w.isSpace?'跨界空间':'世界')
+}
+async function applied({action,id}:{action:string;id:string}){
+  await props.refresh()
+  if(props.error)return
+  if(action==='delete'){
+    filter.value=0
+    search.value=''
+    if(props.ui.active===0)notice.value='已永久删除世界。'
+  }else if(props.current?.id===id){
+    if(action==='restore')filter.value=0
+    notice.value=action==='archive'?'已归档，可在世界列表的「已归档」中找回。':'已恢复。独立归档的人物和会话仍需分别恢复。'
+  }
+}
 const labels:Record<string,string>={create:'创建世界',edit:'编辑世界',copy:'复制世界',branch:'添加分支',
-  clone:'复制分支',archive:'归档世界',restore:'恢复世界',default:'设为默认分支',notes:'复制旧随手记'}
+  clone:'复制分支',default:'设为默认分支',notes:'复制旧随手记'}
 const target=computed(()=>props.worlds.find(w=>w.id===form.value?.worldId))
 const originBranch=computed(()=>target.value?.branches.find(b=>b.id===form.value?.branchId))
 const legacyNotes=computed(()=>Object.keys(props.ui.drafts).filter(k=>k.split('/')[1].startsWith('demo-') && props.ui.drafts[k].text))
@@ -159,18 +191,22 @@ function kind(w:World) {
       未完成的{{ labels[ui.worldDraft.action] }} · {{ ui.worldDraft.name || '尚未命名' }}
       <button @click="form=ui.worldDraft;focusDialog()">继续编辑</button>
     </div>
-    <CreationStudio ref="studio" kind="world" :search="search" :hide-drafts="!!current" :worlds="worlds" @saved="created"/>
+    <ArchiveDialog ref="archive" :current="current?.id" :prepare="prepareArchive" @applied="applied" @refresh="refresh"/>
+    <CreationStudio ref="studio" kind="world" :search="search" :hide-drafts="!!current || filter===5" :worlds="worlds" @saved="created"/>
     <p v-if="notice" role="status" class="world-success">{{ notice }}</p>
     <template v-if="current">
       <div class="world-tools">
         <button @click="emit('open',0)"><ArrowLeft/>全部世界</button>
-        <div v-if="!current.archived" class="world-row">
+        <div class="world-row">
+          <template v-if="!current.archived">
           <button data-edit-world @click="start('edit',current)"><Pencil/>编辑</button>
           <button title="创建独立的角色原型，保存后可将人物放入这个世界" @click="emit('beginPerson')"><Plus/>创作角色</button>
           <button data-copy-world @click="start('copy',current)"><Copy/>复制</button>
-          <button data-archive-world @click="start('archive',current)"><Archive/>归档</button>
+          <button data-archive-world :disabled="!connected || !!error" @click="manage('archive')"><Archive/>归档</button>
+          </template>
+          <button v-else data-restore-world :disabled="!connected || !!error" @click="manage('restore')"><RotateCcw/>恢复{{current.isSpace?'空间':'世界'}}</button>
+          <button data-delete-world :disabled="!connected || !!error" @click="manage('delete')"><Trash2/>永久删除</button>
         </div>
-        <button v-else data-restore-world @click="start('restore',current)"><RotateCcw/>恢复世界</button>
       </div>
       <div class="world-hero" :class="{space:current.isSpace}" :style="hue(current)">
         <img v-if="current.cover" class="cover-art" :src="'/api/images/'+current.cover" alt="世界封面"/>
@@ -194,7 +230,17 @@ function kind(w:World) {
               <Check v-if="currentBranch?.id===b.id"/>{{ b.name }}
             </button>
             <p>{{ b.purpose==='life'?'生活':'创作 · 冻结' }}{{ b.isDefault?' · 默认':'' }}{{ b.sourceBranchId?' · 独立副本':'' }}{{ currentBranch?.id===b.id?' · 浏览中':'' }}</p>
-            <p v-if="current.isSpace" v-for="env in b.environments" :key="env.id">环境 · {{ env.source.name }}（第 {{ env.source.number }} 版）</p>
+            <template v-if="current.isSpace">
+              <div v-for="env in b.environments" :key="env.id">
+                <p>环境 · {{ env.source.name }}（第 {{ env.source.number }} 版）</p>
+                <p v-for="(person,index) in occupants[b.id]?.filter(p=>p.environment===env.id)" :key="index">
+                  {{person.name}} · {{person.shared.join('、') || '暂无共用会话'}}
+                </p>
+              </div>
+              <p v-for="(person,index) in occupants[b.id]?.filter(p=>!p.environment)" :key="index">
+                {{person.name}} · 无本地环境 · {{person.shared.join('、') || '暂无共用会话'}}
+              </p>
+            </template>
             <div class="world-row" v-if="!current.archived">
               <button v-if="!b.isDefault" data-default-branch @click="start('default',current,b)">设为默认</button>
               <button data-clone-branch @click="start('clone',current,b)">复制分支</button>
@@ -209,7 +255,7 @@ function kind(w:World) {
     <template v-else-if="ui.active===0 && !error && !loading">
       <div v-if="worlds.length" class="world-tools">
         <div class="world-row filters">
-          <button v-for="(label,i) in filters" :key="label" :aria-pressed="filter===i" @click="filter=i">{{ label }}</button>
+          <button v-for="(label,i) in filters" :key="label" :data-archived-world="i===5?'':undefined" :aria-pressed="filter===i" @click="filter=i">{{ label }}</button>
         </div>
         <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感创建</button>
         <label class="world-search"><Search/><input type="search" placeholder="搜索世界名称" aria-label="搜索世界名称" v-model="search"/></label>
@@ -294,8 +340,6 @@ function kind(w:World) {
               </span>
             </p>
           </template>
-          <p v-else-if="form.action==='archive'">将「{{ target?.settings.name }}」及其 {{ target?.branches.length }} 条分支移出常用列表。随手记与独立副本保留，可在「已归档」中恢复。</p>
-          <p v-else-if="form.action==='restore'">恢复「{{ target?.settings.name }}」及其分支，不启动后台模拟。</p>
           <p v-else>将「{{ originBranch?.name }}」设为该用途的默认分支。其他分支和随手记保持不变。</p>
           <p role="alert" v-if="failure">{{ failure }}</p>
           <div class="world-row world-end">

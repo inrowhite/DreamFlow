@@ -47,7 +47,7 @@ public static class CharacterProfiles
             if (input.ProviderId is Guid target)
             {
                 if (input.Visibility is "unclassified" or "mixed" || input.ProviderRevision==null ||
-                    db.Providers.Find(target)?.Revision!=input.ProviderRevision)
+                    (target==Guid.Empty?Guid.Empty:db.Providers.Find(target)?.Revision)!=input.ProviderRevision)
                     throw new CatalogError("接收服务已变化或资料未分类，请重新选择。");
                 if ((!same || previous?.ProviderId!=target || previous.ProviderRevision!=input.ProviderRevision ||
                     cmd.Action=="version") && profile?.ConfirmService!=true)
@@ -100,7 +100,8 @@ public static class CharacterProfiles
             throw new CatalogError("分支、参与者或资料已变化，请重新选择。");
         var sameEnvironment=!db.Instances.Any(i=>viewers.Contains(i.Id) && i.EnvironmentId!=subject.EnvironmentId);
         var grants=Active(db).Where(d=>d.SubjectId==subject.Id).ToDictionary(d=>(d.FragmentId,d.ViewerId),d=>d.Excerpt);
-        var provider=request.ProviderId is Guid key ? db.Providers.Find(key) : null;
+        var providerRevision=request.ProviderId is Guid key ?
+            key==Guid.Empty?Guid.Empty:db.Providers.Find(key)?.Revision : null;
         var result=new List<(Guid,VisibleText)>();
         foreach (var f in db.ProfileFragments.Where(f=>f.RevisionId==subject.CardRevisionId && f.Text!="").OrderBy(f=>f.Position))
         {
@@ -108,7 +109,7 @@ public static class CharacterProfiles
             string shared=f.Text;
             if (f.Visibility is "mixed" or "unclassified") reason="混合或未分类，仅作者可见";
             else if (f.Visibility=="public" && !sameEnvironment) reason="参与者不在同一环境";
-            else if (request.ProviderId!=null && (f.LocalOnly || provider==null || f.ProviderId!=provider.Id || f.ProviderRevision!=provider.Revision))
+            else if (request.ProviderId!=null && (f.LocalOnly || providerRevision==null || f.ProviderId!=request.ProviderId || f.ProviderRevision!=providerRevision))
                 reason="仅本地或接收服务未获当前授权";
             else foreach(var viewer in viewers)
             {

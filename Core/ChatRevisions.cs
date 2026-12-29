@@ -74,7 +74,7 @@ public sealed partial class PrivateChat
         return new(trigger,editions,problem);
     }
 
-    static void Invalidate(Store db,ChatTurn turn)
+    internal static void Invalidate(Store db,ChatTurn turn)
     {
         db.Entry(turn).Property(t=>t.State).CurrentValue="stale";
         if(turn.TaskId is Guid task && db.ModelCalls.Find(task) is {ResultState:"candidate"} call)
@@ -99,7 +99,7 @@ public sealed partial class PrivateChat
         var later=db.ChatMessages.Where(x=>x.ConversationId==room.Id && !x.Disabled && x.Sequence>m.Sequence);
         int inputs=later.Count(x=>x.ResultId==null),replies=later.Count(x=>x.ResultId!=null);
         bool invalidates=pending!=candidate;
-        var token=inputs+replies==0 && !invalidates ? null : CallPlan.Hash(new {
+        var token=inputs+replies==0 && !invalidates && Archives.Epoch(db,"private",room.Id)==null ? null : CallPlan.Hash(new {
             edit.OperationId,edit.ConversationId,edit.Target,edit.Candidate,dependencies,room.Turn,
             Pending=pending?.Id,inputs,replies,Access=db.Settings.Find(AccessKey(room.Id))?.Value});
         return new(token,inputs,replies,invalidates);

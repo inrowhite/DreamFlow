@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs'
 import vm from 'node:vm'
 import {setImmediate as tick} from 'node:timers/promises'
 import ts from 'typescript'
+import {historyChanged} from '../chat.ts'
 
 const source=path=>readFileSync(new URL('../../'+path,import.meta.url),'utf8').replaceAll('\r','')
 function between(text,start,end){
@@ -46,7 +47,7 @@ function site(){
     addEventListener:listeners.addEventListener.bind(listeners),removeEventListener:listeners.removeEventListener.bind(listeners),
     alive:true,connected:ref(true),working:ref(false),ticket:1,loading:undefined,again:false,
     rooms:ref([room]),ready:ref(true),room:ref(room),progress:ref(progress),pinned:ref(false),
-    newer:ref(false),lines:ref([]),combine:()=>[],usage:ref(null),online:ref(false),composing:false,
+    newer:ref(false),lines:ref([]),combine:()=>[],historyChanged,usage:ref(null),online:ref(false),composing:false,
     draft:ref(null),retry:ref(null),issue:ref(''),observe:e=>errors.push(e)}
   state.window=state
   const context=vm.createContext(state)

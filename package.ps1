@@ -9,10 +9,10 @@ try {
     $stage = Join-Path $PWD "artifacts/$([guid]::NewGuid().ToString('N'))/DreamFlow-$version-win-x64"
     npm.cmd --prefix Web run build
     if ($LASTEXITCODE) { throw '前端构建失败' }
-    dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -o $stage
+    dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -p:NuGetAudit=false -p:UseSharedCompilation=false -o $stage
     if ($LASTEXITCODE) { throw '发布失败' }
     Copy-Item portable.md $stage
-    if ($version -like '0.1.0-alpha.4-preview.*') { Copy-Item Start-Preview.cmd $stage }
+    if ($version -like '0.1.0-alpha.5-preview.*') { Copy-Item Start-Preview.cmd $stage }
     $report = Join-Path (Split-Path $stage) 'smoke.log'
     $errors = Join-Path (Split-Path $stage) 'smoke-errors.log'
     $process = Start-Process -FilePath "$stage/DreamFlow.exe" -ArgumentList '--smoke' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $errors

@@ -14,7 +14,8 @@ public record PersonCommand(Guid OperationId, Guid Revision, string Action, Guid
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] ProfileInput? Archive = null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)] Guid? FragmentId = null);
 public record CardText(Guid Id, Guid CardId, int Number, string Name, string Text, Guid? SourceRevisionId, string Level);
-public record Roster(Guid Revision, UserProfile Profile, CharacterCard[] Cards, CardText[] Revisions,
+public record CardInfo(Guid Id,Guid? WorldId,Guid? PrototypeId,bool Archived);
+public record Roster(Guid Revision, UserProfile Profile, CardInfo[] Cards, CardText[] Revisions,
     CharacterInstance[] Instances, InitialRelation[] Relations, Look[] Looks, ProfileFragment[] Fragments, Disclosure[] Disclosures, Receiver[] Receivers);
 
 public sealed class People(Profile profile)
@@ -44,7 +45,9 @@ public sealed class People(Profile profile)
         var fragments=db.ProfileFragments.AsNoTracking().Where(f=>keys.Contains(f.RevisionId)).OrderBy(f=>f.Position).ToArray();
         var receivers=db.Providers.AsNoTracking().AsEnumerable()
             .Select(p=>new Receiver(p.Id,p.Revision,ModelCatalog.Decode(p).Name)).ToArray();
-        return new(Revision(db), user, db.CharacterCards.AsNoTracking().ToArray(), revisions,
+        var cards=db.CharacterCards.AsNoTracking().ToArray()
+            .Select(c=>new CardInfo(c.Id,c.WorldId,c.PrototypeId,Archives.Own(db,"card",c.Id))).ToArray();
+        return new(Revision(db), user, cards, revisions,
             instances, db.InitialRelations.AsNoTracking().ToArray(), Visuals.Read(db,false),fragments,
             CharacterProfiles.Active(db).ToArray(),receivers);
     }
@@ -100,6 +103,7 @@ public sealed class People(Profile profile)
         }
 
         var card = Require(db.CharacterCards.Find(cmd.Id));
+        Archives.RequireCard(db,card.Id);
         if (card.WorldId.HasValue) Active(db, card.WorldId);
         var latest = db.CardRevisions.Where(r => r.CardId == card.Id).OrderByDescending(r => r.Number).First();
         if (cmd.Action == "edit")
@@ -156,6 +160,7 @@ public sealed class People(Profile profile)
                 return ChangeCard(db, cmd);
             case "look" when cmd.BranchId==null:
                 var card=Require(db.CharacterCards.Find(cmd.Id));
+                Archives.RequireCard(db,card.Id);
                 if (card.WorldId.HasValue) Active(db,card.WorldId);
                 Visuals.Dress(db,card.Id,null,card.PrototypeId,cmd);
                 return card.Id;
@@ -181,6 +186,8 @@ public sealed class People(Profile profile)
         var branch = Require(db.Branches.Find(current.BranchId));
         var world = Active(db, branch.WorldId);
         if (cmd.BranchId != branch.Id) throw new CatalogError("实例与所选分支不匹配。");
+        if(Archives.Paused(db,current) || cmd.OtherId is Guid viewer && db.Instances.Find(viewer) is {} receiver && Archives.Paused(db,receiver))
+            throw new CatalogError("关联人物版本已归档，请先恢复。");
         var next = current with { Revision=Guid.NewGuid() };
         if (cmd.Action=="disclose")
         {

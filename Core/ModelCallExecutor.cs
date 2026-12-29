@@ -111,7 +111,7 @@ public sealed class ModelCallExecutor : IDisposable
         Meter? usage=null;
         ReceiptJournal? journal=null;
         string? providerId=null;
-        bool acquired=false;
+        bool acquired=false,done=false;
         string outcome,notice;
         using var limit=CancellationTokenSource.CreateLinkedTokenSource(stop);
         var timeout=TimeSpan.FromSeconds(request.Scenario=="timeout"?2:
@@ -164,8 +164,17 @@ public sealed class ModelCallExecutor : IDisposable
             ValidateConnection(request);
             journal=Store.Dispatch(id,plan,stop);
             Publish(new(id,"sent",""));
+            if(Online && (plan.Owner.Purpose is CallPurpose.OnlineGroup or CallPurpose.OnlineChat or CallPurpose.CharacterTrial ||
+                CreationStudio.IsCreation(plan.Owner.Purpose)))
+            {
+                // sent 是保守的恢复分界。排队或本机落盘期间若撤权，在进入传输前再拒绝一次。
+                using var snapshot=new DreamFlow.Core.Store(profile.Database);
+                using var tx=snapshot.ReadSnapshot();
+                plan.Verify(snapshot,true,Ledger);
+                Ledger.Recheck(snapshot,snapshot.Charges(true).Find(plan.Quote.Request.Id)!);
+                stop.ThrowIfCancellationRequested();
+            }
             limit.CancelAfter(timeout);
-            bool done=false;
             outcome="失败";
             notice="";
             await foreach (var part in source.Read(request,limit.Token).WithCancellation(limit.Token))
@@ -221,6 +230,8 @@ public sealed class ModelCallExecutor : IDisposable
             notice="临时试聊已到期，未保留正文。请按流水核对费用。";
             saved=0;
         }
+        // 群聊 SSE 可能修正累计用量。中途断流时仅留暂定凭据，不能以最后见到的值封账。
+        if(plan.Owner.Purpose==CallPurpose.OnlineGroup && request.Stream && !done)usage=null;
         var receipt=new CallReceipt(outcome,notice,usage,providerId,CallJournal.Hash(result),writeFailed?saved:null)
             {FirstProof=journal?.FirstProof};
         int retries=0;

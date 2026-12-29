@@ -196,6 +196,9 @@ public sealed class Images(Profile profile)
         return db.Assets.Where(a=>a.Id!=draft && !db.Visuals.Any(v=>v.Avatar==a.Id || v.Portrait==a.Id)
             && !db.AlbumItems.Any(i=>i.AssetId==a.Id)
             && !db.ChatVersions.Any(v=>v.Avatar==a.Id)
+            && !db.GroupRevisions.Any(v=>v.Cover==a.Id)
+            && !db.GroupEntries.Any(e=>e.Avatar==a.Id)
+            && !db.GroupVersions.Any(v=>v.Avatar==a.Id)
             && !db.CreationDrafts.Any(d=>d.Avatar==a.Id || d.Portrait==a.Id));
     }
 

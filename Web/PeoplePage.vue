@@ -5,9 +5,10 @@ let lastView:{card:string;instance:string;panel:string;secret?:string;scroll:num
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import CharacterTrial from './CharacterTrial.vue'
+import ArchiveDialog from './ArchiveDialog.vue'
 import OpenChat from './OpenChat.vue'
 import CreationStudio from './CreationStudio.vue'
-import { ArrowLeft, Files, GitBranch, LockKeyhole, Sparkles, BookUser, ChevronRight, Layers, Pencil, Plus, Search, UserRound, UsersRound } from '@lucide/vue'
+import { Archive as ArchiveIcon, ArrowLeft, Files, GitBranch, LockKeyhole, Sparkles, BookUser, ChevronRight, Layers, Pencil, Plus, RotateCcw, Search, Trash2, UserRound, UsersRound } from '@lucide/vue'
 import ProfileEditor from './ProfileEditor.vue'
 import Knowledge from './Knowledge.vue'
 import { levels, groups, visibility, draft, differences, type Level, type Archive, type Fragment, type Receiver, type Disclosure } from './profiles'
@@ -18,14 +19,14 @@ import { avatar, portrait, type Look } from './looks'
 import { api, connected } from './service'
 import type { World } from './context'
 
-type Card = { id:string; worldId:string|null; prototypeId:string|null }
+type Card = { id:string; worldId:string|null; prototypeId:string|null; archived:boolean }
 type Revision = { level:Level; id:string; cardId:string; name:string; number:number; text:string }
 type Instance = { id:string; branchId:string; cardRevisionId:string|null; environmentId:string|null
   alias:string|null; notes:string|null; participation:string|null; sourceInstanceId:string|null }
 type Relation = { id:string; fromId:string; toId:string; kind:string; description:string }
 type Roster = { fragments:(Fragment & {sourceFragmentId?:string})[];disclosures:Disclosure[];receivers:Receiver[]; looks:Look[]; revision:string; profile:{nickname:string;introduction:string}; cards:Card[]
   revisions:Revision[]; instances:Instance[]; relations:Relation[] }
-const props=defineProps<{ worlds:World[]; identity?:boolean; context?:string;contextBranch?:string; error:string; refresh:()=>Promise<void> }>()
+const props=defineProps<{ worlds:World[]; identity?:boolean; context?:string;contextBranch?:string; error:string; refresh:()=>Promise<void>;prepareArchive?:()=>Promise<boolean> }>()
 defineEmits<{worlds:[];chat:[id:string]}>()
 const data=ref<Roster>(), loading=ref(false), failure=ref(''), feedback=ref('')
 const openPrivate=ref<InstanceType<typeof OpenChat>>()
@@ -43,6 +44,7 @@ function grouped<T>(rows:T[],key:(item:T)=>string|null|undefined){
 const fragmentsByRevision=computed(()=>grouped(data.value?.fragments??[],f=>f.revisionId))
 const fragments=(id?:string)=>fragmentsByRevision.value.get(id??'')??[]
 const search=ref(''), filter=ref(''), versions=ref(false), selected=ref('')
+const archive=ref<InstanceType<typeof ArchiveDialog>>(), archived=ref(false)
 const modal=ref<HTMLDialogElement>(), busy=ref(false), issue=ref('')
 const studio=ref<InstanceType<typeof CreationStudio>>()
 const profileEditor=ref<InstanceType<typeof ProfileEditor>>(), confirmTarget=ref<HTMLElement>()
@@ -66,6 +68,7 @@ const focused=computed(()=>placed.value.find(i=>i.id===focusId.value))
 const displayed=computed(()=>focused.value?pinned(focused.value):info.value)
 const members=computed(()=>instances.value.filter(i=>i.branchId===focused.value?.branchId)
   .map(i=>({id:i.id,label:label(i)+(i.id===focused.value?.id?'（本人）':''),
+    archived:inactive(i),
     detail:i.cardRevisionId?(i.alias?pinned(i).name+' · ':'')+'第 '+pinned(i).number+' 版':'我的分支身份',
     photo:i.cardRevisionId?avatar(looks(i.id)[0]):photo(i.id)})))
 const root=()=>modal.value?.closest('main')
@@ -98,6 +101,10 @@ async function read() {
     const result:Roster=await api(props.identity?'identity':'people')
     if(n!==sequence)return
     const previous=!data.value && !props.identity?lastView:undefined
+    if(!props.identity){
+      const demo='00000000-0000-0000-0000-000000000000'
+      result.receivers.push({id:demo,revision:demo,name:'本地模拟演员（仅本机）'})
+    }
     data.value=result
     failure.value=''
     if(previous){
@@ -146,11 +153,34 @@ function label(i:Instance) {
 }
 const versionGroups=computed(()=>grouped(cards.value,c=>c.prototypeId))
 const versionList=(id:string)=>versionGroups.value.get(id)??[]
-const catalog=computed(()=>cards.value.filter(c=>!!c.worldId===versions.value &&
-  (!versions.value || !filter.value || c.worldId===filter.value) &&
+const reason=(c:Card)=>[c.archived?'已归档':'',c.worldId && !world(c.worldId)?'所属世界暂不可用':world(c.worldId)?.archived?'世界已归档':''].filter(Boolean).join(' · ')
+const unavailable=computed(()=>new Set(cards.value.filter(reason).map(c=>c.id)))
+const inactive=(i:Instance)=>!!i.cardRevisionId && unavailable.value.has(pinned(i).cardId)
+const catalog=computed(()=>cards.value.filter(c=>unavailable.value.has(c.id)===archived.value &&
+  (archived.value || !!c.worldId===versions.value) &&
+  (!(versions.value || archived.value) || !filter.value || c.worldId===filter.value) &&
   (!detail.value || latest(c.id).level===detail.value) &&
   latest(c.id).name.toLowerCase().includes(search.value.trim().toLowerCase())))
 const card=computed(()=>cards.value.find(c=>c.id===selected.value))
+const locked=computed(()=>!!card.value && unavailable.value.has(card.value.id))
+function manage(action:'archive'|'restore'|'delete'){
+  const c=card.value
+  if(!c || !connected.value || loading.value || failure.value || props.error || focused.value)return
+  archive.value?.open('card',c.id,action,c.worldId?'世界人物版本':'角色原型')
+}
+async function applied({action,id}:{action:string;id:string}){
+  const version=!!card.value?.worldId
+  await props.refresh()
+  await read()
+  if(failure.value || props.error || selected.value && selected.value!==id)return
+  if(action==='delete'){
+    choose()
+    feedback.value='已永久删除人物。'
+  }else if(card.value){
+    if(action==='restore' && !locked.value){archived.value=false;versions.value=version;filter.value=''}
+    feedback.value=action==='archive'?'已归档，可从图鉴的「已归档」中找回。':locked.value?'已恢复人物，所属世界仍需恢复。':'已恢复人物。'
+  }
+}
 const info=computed(()=>card.value && latest(card.value.id))
 const target=computed(()=>world(card.value?.worldId))
 const placed=computed(()=>instances.value.filter(i=>i.cardRevisionId && pinned(i).cardId===selected.value))
@@ -159,7 +189,7 @@ const oldHere=computed(()=>focused.value?outdated.value.filter(i=>i.id===focused
 const scope=computed(()=>[target.value?.settings.name??'角色原型',focused.value && branch(focused.value.branchId)?.name,
   (focused.value?'固定':'')+'第 '+displayed.value?.number+' 版'].filter(Boolean).join(' · '))
 const biography=computed(()=>fragments(displayed.value?.id).filter(f=>f.text))
-const entryOptions=computed(()=>cards.value.filter(c=>c.worldId===target.value?.id || !c.worldId))
+const entryOptions=computed(()=>cards.value.filter(c=>!unavailable.value.has(c.id) && (c.worldId===target.value?.id || !c.worldId)))
 const names=computed(()=>grouped(cards.value,c=>latest(c.id).name))
 const duplicate=(id:string)=>(names.value.get(latest(id).name)?.length??0)>1
 const branchLabel=(i:Instance)=>branch(i.branchId)?.name+' · '+label(i)
@@ -173,7 +203,7 @@ const changesByRevision=computed(()=>{
 })
 const changed=(i:Instance)=>changesByRevision.value.get(pinned(i).id)??[]
 const compared=(i:Instance,r:Revision)=>fragments(r.id).filter(f=>f.text && (compareAll.value || changed(i).includes(groups[f.section])))
-const peers=computed(()=>instances.value.filter(i=>i.branchId===form.value?.branchId && i.id!==form.value?.id))
+const peers=computed(()=>instances.value.filter(i=>i.branchId===form.value?.branchId && i.id!==form.value?.id && !inactive(i)))
 const links=(id:string)=>data.value!.relations.filter(r=>r.fromId===id || r.toId===id)
 function choose(id='') {
   focus()
@@ -188,10 +218,10 @@ function guide(id='') {
 function visitVersion(id:string){
   const desired=secret.value
   choose(id)
-  if(desired!==undefined)guide(desired)
+  if(desired!==undefined && !locked.value)guide(desired)
 }
 async function openSecret(instance:Instance,id='') {
-  if(!instance || !placed.value.some(i=>i.id===instance.id) || target.value?.archived || failure.value || !connected.value)return
+  if(!instance || !placed.value.some(i=>i.id===instance.id) || locked.value || failure.value || !connected.value)return
   focus(instance.id)
   await nextTick()
   if(focused.value?.id!==instance.id || !knowledge.value)return
@@ -282,7 +312,7 @@ async function created(id:string){
     await start('version',undefined,undefined,id)
     return
   }
-  search.value='';filter.value='';detail.value=''
+  search.value='';filter.value='';detail.value='';archived.value=false
   choose(id)
   feedback.value='已保存「'+info.value?.name+'」 · '+scope.value
 }
@@ -354,11 +384,12 @@ async function save() {
           <span>{{ card.worldId?target?.settings.name+' · 世界版本':'角色原型' }}</span>
         </div>
         <div v-else class="line">
-          <button :aria-pressed="!versions" @click="versions=false"><BookUser/>按原型</button>
-          <button :aria-pressed="versions" data-versions @click="versions=true"><Layers/>全部版本</button>
-          <select v-if="versions" v-model="filter" aria-label="筛选世界">
+          <button :aria-pressed="!versions && !archived" @click="versions=archived=false;filter=''"><BookUser/>按原型</button>
+          <button :aria-pressed="versions && !archived" data-versions @click="versions=true;archived=false;filter=''"><Layers/>全部版本</button>
+          <button data-archived-card :aria-pressed="archived" @click="archived=true;filter=''"><ArchiveIcon/>已归档</button>
+          <select v-if="versions || archived" v-model="filter" aria-label="筛选世界">
             <option value="">全部世界</option>
-              <option v-for="w in worlds" :value="w.id" :key="w.id">{{ w.settings.name }} · {{ tag(w.id) }}{{ w.archived?'（归档）':'' }}</option>
+              <option v-for="w in archived?worlds:active" :value="w.id" :key="w.id">{{ w.settings.name }} · {{ tag(w.id) }}{{ w.archived?'（归档）':'' }}</option>
           </select>
           <select v-model="detail" aria-label="筛选详细程度"><option value="">全部档位</option>
             <option v-for="(title,key) in levels" :value="key" :key="key">{{title}}</option></select>
@@ -368,15 +399,21 @@ async function save() {
         <div class="line">
           <span role="status">{{ loading?'正在加载…':feedback }}</span>
           <button :disabled="loading || busy" @click="refresh">刷新</button>
+          <template v-if="card && !focused">
+            <button v-if="!card.archived" data-archive-card :disabled="loading || !connected || !!failure || !!error" @click="manage('archive')"><ArchiveIcon/>归档{{card.worldId?'世界版本':'原型'}}</button>
+            <button v-else data-restore-card :disabled="loading || !connected || !!failure || !!error" @click="manage('restore')"><RotateCcw/>恢复{{card.worldId?'世界版本':'原型'}}</button>
+            <button data-delete-card :disabled="loading || !connected || !!failure || !!error" @click="manage('delete')"><Trash2/>永久删除</button>
+          </template>
           <template v-if="!identity && !card && cards.length">
             <button :disabled="loading || busy" data-create-person @click="studio?.open(false)"><Plus/>手动创建</button>
             <button :disabled="loading || busy" class="primary" data-ai-person @click="studio?.open()"><Sparkles/>从灵感创建</button>
           </template>
         </div>
       </div>
+      <ArchiveDialog v-if="!identity && prepareArchive" ref="archive" :current="card?.id" :prepare="prepareArchive" @applied="applied" @refresh="refresh"/>
       <CreationStudio v-if="!identity" ref="studio" kind="person" :worlds="worlds" :receivers="data.receivers"
         :fragments="data.fragments" :cards="data.cards" :revisions="data.revisions" :search="search"
-        :hide-drafts="!!card" @saved="created" @dismissed="adding && returnToSecret()"/>
+        :hide-drafts="!!card || archived" @saved="created" @dismissed="adding && returnToSecret()"/>
       <template v-if="identity">
         <div class="portrait line">
           <ZoomImage v-if="photo()" :id="photo()!" title="全局头像" class="round"/>
@@ -410,7 +447,7 @@ async function save() {
                 <option v-for="i in placed" :key="i.id" :value="i.id">{{branchLabel(i)}}</option>
               </select>
             </div>
-            <small class="line eyebrow"><BookUser/>{{scope}} · {{levels[displayed.level]}} {{target?.archived?'· 已归档':''}}</small>
+            <small class="line eyebrow"><BookUser/>{{scope}} · {{levels[displayed.level]}} {{locked?'· '+reason(card)+' · 仅供查看':''}}</small>
             <div class="line">
               <ZoomImage v-if="avatar(looks(focused?.id??card.id)[0])" :id="avatar(looks(focused?.id??card.id)[0])!" title="人物头像" class="round"/>
               <div class="grow">
@@ -418,20 +455,20 @@ async function save() {
                 <button v-if="(focused?name(focused):info.name).length>10" class="minor" :aria-expanded="expandedName"
                   @click="expandedName=!expandedName">{{expandedName?'收起':'显示全名'}}</button>
               </div>
-              <div v-if="!target?.archived && !focused" class="line">
+              <div v-if="!locked && !focused" class="line">
                 <button class="outline" data-ai-edit @click="openStudio(true,info)"><Sparkles/>AI 补全</button>
                 <button class="primary" data-edit-card @click="openStudio(false,info)"><Pencil/>编辑设定</button>
               </div>
-              <button v-else-if="focused && !target?.archived" class="outline" @click="start('instance',focused)"><Pencil/>编辑别名与备注</button>
-              <CharacterTrial v-if="!target?.archived && !failure && !error" :loading="loading"
+              <button v-else-if="focused && !locked" class="outline" @click="start('instance',focused)"><Pencil/>编辑别名与备注</button>
+              <CharacterTrial v-if="!locked && !failure && !error" :loading="loading"
                 :key="info.id" :card="card.id" :revision="info.id" :number="info.number" @formal="openPrivate?.begin()"/>
-              <OpenChat ref="openPrivate" v-if="!target?.archived && connected && !failure && !error && !loading"
+              <OpenChat ref="openPrivate" v-if="connected && !failure && !error && !loading" :readonly="locked || target?.isSpace"
                 :key="card.id+focusId" :card="card" :data="data" :worlds="worlds" :instance="focused"
                 :context="context" :branch="contextBranch" @open="$emit('chat',$event)"/>
               <Knowledge v-if="focused && target && connected && !failure && !error && !loading"
                 ref="knowledge" :key="[context,contextBranch,focused.id,data.revision].join('/')" :revision="data.revision"
                 :has-update="!!oldHere.length" @resolve="resolveSecret"
-                :scope="scope" :world="target.id" :branch="focused.branchId" :subject="focused.id" :members="members" :readonly="target.archived"
+                :scope="scope" :world="target.id" :branch="focused.branchId" :subject="focused.id" :members="members" :readonly="locked"
                 :receivers="data.receivers" :fragments="fragments(focused.cardRevisionId!)"
                 :grants="data.disclosures.filter(g=>g.subjectId===focused!.id)" @saved="disclosed" @add-member="invite"/>
             </div>
@@ -440,25 +477,25 @@ async function save() {
           </div>
           <Wardrobe :key="focused?.id??card.id" :id="focused?.id??card.id" :name="focused?name(focused):info.name"
             :branch="focused?.branchId" :items="looks(focused?.id??card.id)" :revision="data.revision" :scope="scope"
-            :parent="looks(focused?card.id:card.prototypeId??'')[0]" :readonly="target?.archived" @saved="dressed"/>
+            :parent="looks(focused?card.id:card.prototypeId??'')[0]" :readonly="locked" @saved="dressed"/>
           <section class="sheet">
           <div class="line sheet-tabs">
             <button :aria-pressed="panel==='档案'" @click="panel='档案';secret=undefined">人物档案</button>
-            <button v-if="!target?.archived" data-secrets :data-disclose="focused?'':undefined" :aria-pressed="secret!==undefined"
+            <button v-if="!locked" data-secrets :data-disclose="focused?'':undefined" :aria-pressed="secret!==undefined"
               :disabled="loading || !!failure || !!error || !connected" @click="secrets()">秘密与知情</button>
             <button v-for="tab in ['关系','版本与分支']" :key="tab" :data-versions-panel="tab==='版本与分支'?'':undefined" :aria-pressed="panel===tab && secret===undefined"
               @click="panel=tab;secret=undefined">{{tab}}</button>
           </div>
           <div class="line notice" v-if="oldHere.length">
             <GitBranch/><span class="grow">{{branchLabel(oldHere[0])}} 仍使用第 {{pinned(oldHere[0]).number}} 版{{oldHere.length>1?'，共 '+oldHere.length+' 个身份待核对':''}}</span>
-            <button v-if="!target?.archived" data-apply @click="start('apply')"><Files/>对比差异</button>
+            <button v-if="!locked" data-apply @click="start('apply')"><Files/>对比差异</button>
           </div>
           <template v-if="panel==='档案'">
             <div class="bio" v-for="f in biography" :key="f.id" :data-fragment="f.id">
               <div class="line">
                 <b>{{groups[f.section]}}</b>
                 <small><LockKeyhole/>{{visibility[f.visibility]}} · {{f.providerId?(data.receivers.find(r=>r.id===f.providerId && r.revision===f.providerRevision)?.name??'服务授权失效'):'仅本地'}}</small>
-                <button v-if="!target?.archived && ['private','author'].includes(f.visibility)" :disabled="loading || !connected || !!failure || !!error"
+                <button v-if="!locked && ['private','author'].includes(f.visibility)" :disabled="loading || !connected || !!failure || !!error"
                   class="minor" data-secret-entry @click="secrets(f.id)"><UsersRound/>让谁知道</button>
               </div>
               <p>{{f.text}}</p>
@@ -478,9 +515,9 @@ async function save() {
           </div>
           <div v-if="panel==='关系'" class="line">
             <p>初始关系按分支保存。关系不会自动告知秘密。</p>
-            <button v-if="!target?.archived" @click="secrets()">设置知情人</button>
+            <button v-if="!locked" @click="secrets()">设置知情人</button>
           </div>
-          <div v-if="!target?.archived && !focused" class="line version-actions">
+          <div v-if="!locked && !focused" class="line version-actions">
             <button v-if="active.length" data-version :class="{primary:!target}" @click="start('version')">
               {{target?'复制为新版本':'建立世界版本'}}</button>
             <button v-if="target" data-branch :class="{primary:!target.branches.length}" @click="start('branch')"><GitBranch/>添加分支</button>
@@ -492,7 +529,7 @@ async function save() {
             <button v-if="!active.length" class="primary" @click="$emit('worlds')">前往世界页创建世界</button>
             <div class="grid">
               <button class="tile" v-for="v in versionList(card.id)" :key="v.id" @click="visitVersion(v.id)">
-                <small>{{world(v.worldId)?.settings.name}} · {{tag(v.id)}} {{world(v.worldId)?.archived?'· 已归档':''}}</small>
+                <small>{{world(v.worldId)?.settings.name}} · {{tag(v.id)}} {{reason(v)}}</small>
                 <h3>{{latest(v.id).name}}</h3><p>{{latest(v.id).text}}</p>
               </button>
             </div>
@@ -508,16 +545,16 @@ async function save() {
               <div class="line spread"><h3>{{ name(i) }}</h3><span class="badge" :class="{old:pinned(i).id!==info.id}">第 {{ pinned(i).number }} 版</span></div>
               <div class="line">
                 <button v-if="!focused" @click="focus(i.id)" data-focus>查看档案与换装</button>
-                <button v-if="!target?.archived" :disabled="loading || !connected || !!failure || !!error" data-instance-secrets
+                <button v-if="!locked" :disabled="loading || !connected || !!failure || !!error" data-instance-secrets
                   @click="openSecret(i,secret)"><UsersRound/>秘密与知情</button>
               </div>
               <p>{{ i.notes||'暂无分支备注' }}</p>
               <div v-for="r in links(i.id)" :key="r.id" class="relation">
                 <small>{{ r.kind==='fact'?'关系事实':'单向态度' }} · {{ label(byId(r.fromId)) }} → {{ label(byId(r.toId)) }}</small>
                 <p>{{ r.description }}</p>
-                <button v-if="!target?.archived" @click="start('editRelation',byId(r.fromId),r)">修改关系</button>
+                <button v-if="!locked && !inactive(byId(r.fromId)) && !inactive(byId(r.toId))" @click="start('editRelation',byId(r.fromId),r)">修改关系</button>
               </div>
-              <div v-if="!target?.archived" class="line">
+              <div v-if="!locked" class="line">
                 <button data-edit-instance @click="start('instance',i)">编辑实例</button>
                 <button data-relation @click="start('relation',i)">添加关系</button>
               </div>
@@ -531,15 +568,15 @@ async function save() {
       <template v-else>
         <div class="people-empty" v-if="!catalog.length">
           <img src="./horizon.svg" alt="">
-          <h2>{{ cards.length?'正式角色 · 0':'还没有正式角色' }}</h2>
-          <p>{{ cards.length?'暂无匹配的正式角色。可切换视图或调整筛选条件。':'从一句灵感、一张立绘或一个名字开始。之后可为不同世界写下各自的故事。' }}</p>
+          <h2>{{ archived?'暂无匹配的归档人物':cards.length?'正式角色 · 0':'还没有正式角色' }}</h2>
+          <p>{{ archived?'这里收录归档原型、世界版本和因世界归档暂停的人物。':cards.length?'暂无匹配的正式角色。可切换视图或调整筛选条件。':'从一句灵感、一张立绘或一个名字开始。之后可为不同世界写下各自的故事。' }}</p>
           <div class="line" v-if="!cards.length">
             <button data-create-person class="outline" @click="openStudio(false)"><Plus/>手动创建</button>
             <button data-ai-person class="primary" @click="openStudio(true)"><Sparkles/>从灵感创建</button>
           </div>
         </div>
         <template v-else>
-          <h2>{{ versions?'世界版本':'角色原型' }} · {{ catalog.length }}</h2>
+          <h2>{{ archived?'已归档与暂停':versions?'世界版本':'角色原型' }} · {{ catalog.length }}</h2>
           <div class="gallery" :class="{compact}">
             <button class="tile" data-card v-for="c in catalog" :key="c.id" :title="latest(c.id).name" @click="choose(c.id)">
               <img class="mini" v-if="portrait(looks(c.id)[0])" :src="'/api/images/'+(compact?avatar:portrait)(looks(c.id)[0])+'?small=true'" loading="lazy" alt="角色立绘"/>
@@ -547,7 +584,7 @@ async function save() {
               <div class="caption">
               <h3>{{ latest(c.id).name }}</h3>
               <small>{{levels[latest(c.id).level]}} · </small>
-              <small>{{ c.worldId?world(c.worldId)?.settings.name:versionList(c.id).length+' 个世界版本' }} {{duplicate(c.id)?' · '+tag(c.id):''}} {{ world(c.worldId)?.archived?'· 已归档':'' }}</small>
+              <small>{{ c.worldId?world(c.worldId)?.settings.name:'原型 · '+versionList(c.id).length+' 个世界版本' }} {{duplicate(c.id)?' · '+tag(c.id):''}} {{reason(c)}}</small>
               </div>
             </button>
           </div>

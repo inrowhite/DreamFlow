@@ -1,9 +1,9 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { api, connect, connected, problem } from './service'
+import { api, changes, connect, connected, problem } from './service'
 import { legacy, type Choice, type World } from './context'
 
-import { initial, normalize, type Tab } from './layout'
+import { initial, normalize, reconcileWorlds, type Tab } from './layout'
 const useWorkspace = defineStore('workspace', { state:initial })
 
 export function workspace() {
@@ -42,6 +42,11 @@ export function workspace() {
   const draft = computed(() => ui.drafts[key.value] ??= { text:'', scroll:0, caret:0 })
   const saveState = ref('正在恢复')
   const loaded = ref(false)
+  watch([catalog,loaded],()=>{
+    if(loaded.value && query && !listing.value && !catalogError.value)
+      reconcileWorlds(ui,new Set(catalog.value.map(w=>w.id)))
+  })
+  changes.on('archive',refresh)
   const editor = ref<HTMLTextAreaElement>()
   const main = ref<HTMLElement>()
   let revision = 0, dirty = false, pending: Promise<boolean> | undefined

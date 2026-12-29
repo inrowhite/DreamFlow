@@ -12,7 +12,7 @@ import ImageField from './ImageField.vue'
 
 declare global { interface Window { flushCreation?:()=>Promise<boolean> } }
 type Seed={cardId:string,id:string,name:string,level:Level}
-const props=defineProps<{kind:'world'|'person',worlds:World[],search?:string,hideDrafts?:boolean,revisions?:{id:string,number:number}[],receivers?:Receiver[],fragments?:Fragment[],cards?:{id:string,worldId:string|null}[]}>()
+const props=defineProps<{kind:'world'|'person',worlds:World[],search?:string,hideDrafts?:boolean,revisions?:{id:string,number:number}[],receivers?:Receiver[],fragments?:Fragment[],cards?:{id:string,worldId:string|null,archived:boolean}[]}>()
 const emit=defineEmits<{saved:[id:string],dismissed:[]}>()
 const person=props.kind==='person'
 const all=person?personKeys:worldKeys
@@ -38,8 +38,10 @@ const prior=ref<Previous>()
 const compareDialog=ref<HTMLDialogElement>()
 const reverted=ref<Record<string,string[]>>({})
 const sources=computed(()=>props.fragments?.filter(f=>f.revisionId===entry.value?.baseRevision)??[])
-const owner=computed(()=>props.cards?.find(c=>c.id===entry.value?.cardId)?.worldId)
+const subject=computed(()=>props.cards?.find(c=>c.id===entry.value?.cardId))
+const owner=computed(()=>subject.value?.worldId)
 const available=computed(()=>props.worlds.filter(w=>!w.archived && (!owner.value || w.id===owner.value)))
+const paused=computed(()=>!!entry.value?.cardId && (!subject.value || subject.value.archived || !!owner.value && !available.value.length))
 const failure=ref(''),status=ref(''),busy=ref(false),uploads=ref(0),dirty=ref(false),discarding=ref(false)
 const agents=ref<{id:string,name:string}[]>([]),agent=ref('')
 const local={provider:empty,model:'demo'}
@@ -166,10 +168,16 @@ async function resume(id:string,record?:string){
   }
   catch(e){failure.value=errorText(e)}
 }
+let previewSerial=0
 function invalidate(){
+  previewSerial++
   preview.value=undefined
   cost.value=false
 }
+watch(available,()=>{
+  if(worldId.value && !available.value.some(w=>w.id===worldId.value))worldId.value=''
+})
+watch(paused,invalidate)
 watch([agent,target,keys,references,worldId,blanks,output,stream],invalidate,{deep:true,flush:'sync'})
 watch(m,()=>{
   if(patching || !entry.value)return
@@ -272,6 +280,7 @@ function verifyForm(){
   return true
 }
 function close(save:boolean,useIdea=false){
+  if(save && paused.value)return
   if(save && !verifyForm())return
   if(save && !useIdea && entry.value && needsIdeaChoice(entry.value)){
     ask('idea')
@@ -335,18 +344,22 @@ function reveal(keys:string[]){
   field?.scrollIntoView({block:'start'})
 }
 function prepare(paths=false){
+  if(paused.value)return
   void run(async d=>{
     const purpose:Purpose=!person?'InitializeWorld':paths?'Directions':keys.value.length===all.length?'CreateCharacter':'ReviseCharacter'
     invalidate()
-    preview.value=await api('creation/preview',{id:d.id,revision:d.revision,purpose,agentId:agent.value,target:target.value,
+    const seq=previewSerial
+    const result=await api('creation/preview',{id:d.id,revision:d.revision,purpose,agentId:agent.value,target:target.value,
       keys:paths?[]:keys.value,blanks:!paths && blanks.value,references:references.value,
       worldId:worldId.value||null,output:output.value||0,stream:stream.value})
+    if(seq!==previewSerial || paused.value || !connected.value)return
+    preview.value=result
     top()
   })
 }
 function start(){
   const p=preview.value
-  if(!p)return
+  if(!p || paused.value)return
   void run(async()=>{
     if(preview.value!==p)return
     const approveCost=cost.value
@@ -390,15 +403,17 @@ const onSave=async()=>!locked.value && await flush()
 onMounted(()=>{
   window.flushCreation=onSave
   changes.on('creation',refresh)
+  changes.on('archive',invalidate)
   polling=window.setInterval(()=>{if(running.value || opening.value)void refresh()},1600)
   void list()
 })
-watch(connected,ok=>{if(ok)void flush().then(()=>refresh())})
+watch(connected,ok=>{if(ok)void flush().then(()=>refresh());else invalidate()})
 onUnmounted(()=>{
   if(window.flushCreation===onSave)delete window.flushCreation
   prior.value=undefined
   window.clearInterval(polling)
   changes.off('creation',refresh)
+  changes.off('archive',invalidate)
   void flush()
 })
 </script>
@@ -421,7 +436,7 @@ onUnmounted(()=>{
       <div class="line">
         <button data-toggle-assistant :aria-pressed="assistant" @click="assistant=!assistant"><PanelRight :size="16"/><span class="wide-label">{{assistant?'收起助手':'AI 助手'}}</span><span class="compact-label">{{assistant?'查看手稿':'AI 助手'}}</span></button>
         <button data-leave :disabled="locked" @click="leave">留稿关闭</button>
-        <button :class="!assistant||step==='save'?'primary':'formal'" :data-save-person="person?'':undefined" data-formal :disabled="locked || !connected" @click="close(true)">
+        <button :class="!assistant||step==='save'?'primary':'formal'" :data-save-person="person?'':undefined" data-formal :disabled="locked || !connected || paused" @click="close(true)">
           {{person?(entry.cardId?'保存新版':'保存角色'):'保存世界'}}
         </button>
       </div>
@@ -429,6 +444,7 @@ onUnmounted(()=>{
     <fieldset :disabled="busy" class="grant-check" ref="confirmations"></fieldset>
     <div class="line note">
       <span v-if="failure" role="alert">{{failure}}</span>
+      <span v-else-if="paused" role="status">人物或所属世界已归档或暂不可用。可保留本机草稿，恢复后再生成或正式保存。</span>
       <span v-else-if="status" role="status">{{status}}</span>
       <small v-else>{{dirty?'正在暂存…':entry.revision===empty?'尚未保存 · 可直接手写':'本机草稿已暂存 · 尚未正式保存'}}
         {{entry.cardId?' · 新版不会自动应用到已有实例':''}}</small>
@@ -628,11 +644,11 @@ onUnmounted(()=>{
             <small v-else-if="person && !entry.cardId">先比较三个方向，也可以直接生成角色档案。</small>
             <small v-else>本次可改 {{keys.length}} 项 · 生成后先看差异，再填入手稿。</small>
             <div class="line">
-              <button v-if="person" :class="step==='direction'?'primary':'secondary'" data-paths :disabled="locked" @click="prepare(true)">
+              <button v-if="person" :class="step==='direction'?'primary':'secondary'" data-paths :disabled="locked || paused" @click="prepare(true)">
                 {{m.focus?'继续细化方向':'探索三个方向'}}
               </button>
               <button v-if="!keys.length" class="primary" data-choose-scope @click="scope">选择修改范围</button>
-              <button v-show="keys.length" :class="step==='direction'?'secondary':'primary'" data-direct :disabled="locked || !keys.length" @click="prepare()">
+              <button v-show="keys.length" :class="step==='direction'?'secondary':'primary'" data-direct :disabled="locked || paused || !keys.length" @click="prepare()">
                 {{generateLabel}}<ArrowRight v-if="step!=='direction'"/>
               </button>
             </div>

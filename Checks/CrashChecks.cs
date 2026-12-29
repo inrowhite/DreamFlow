@@ -34,6 +34,8 @@ static class CrashChecks
         Store.Initialize(p);
         if(stage=="recover")RevisionCrash.Cleanup(p);
         new Billing(p).Recover();
+        if(stage.StartsWith("online-group-"))await GroupReplyChecks.OnlineChild(p,stage[13..]);
+        if(stage.StartsWith("group-"))await GroupReplyChecks.Child(p,stage[6..]);
         if(stage==RevisionCrash.Stage)await RevisionCrash.Child(p);
         if(stage=="preview3-archive")await Preview3Checks.Archive(p);
         if(stage==ChatHttpCrash.Stage)await ChatHttpCrash.Child(p);
@@ -46,6 +48,9 @@ static class CrashChecks
             using var sink=new Wire(root);
             using var live=new ModelCallExecutor(p,new OnlineCompletions(p,(_,_)=>"fixture",sink));
             new PrivateChat(local,online:live).Recover();
+            using var db=new Store(p.Database);
+            if(Microsoft.EntityFrameworkCore.RelationalDatabaseFacadeExtensions.GetAppliedMigrations(db.Database).Contains("20261229000018_GroupReplies"))
+                new GroupChat(p).Recover();
         }
         if(stage.StartsWith("studio-")) await CreationCrash.Child(p,stage[7..]);
         if (stage=="multiple")

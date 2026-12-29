@@ -79,12 +79,23 @@ if(args is ["--journal-lock",var file])
     return;
 }
 
-if (args is ["--sqlite-receipts"] or ["--journal-concurrency"] or ["--trial-recovery"] or ["--character-trial"] or ["--revisions"] or ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
+if (args is ["--archive"] or ["--archive-upgrade"] or ["--delete"] or ["--group-meter"] or ["--group-online"] or ["--group-history"] or ["--group-online-crash"] or ["--cross"] or ["--group-replies"] or ["--group-crash"] or ["--groups"] or ["--sqlite-receipts"] or ["--journal-concurrency"] or ["--trial-recovery"] or ["--character-trial"] or ["--revisions"] or ["--preview-order"] or ["--http-crash"] or ["--estimates"] or ["--online-chat"] or ["--context"] or ["--models"] or ["--schema"] or ["--executor"] or ["--a31"] or ["--creation"] or ["--chat"] or ["--tp01"])
 {
     var temporary = new Profile(Directory.CreateTempSubdirectory("DreamFlow-checks-").FullName);
     try
     {
         Store.Initialize(temporary);
+        if (args[0]=="--archive") { await ArchiveChecks.Run(temporary,Check); await ArchiveSourceChecks.Run(temporary,Check); }
+        if (args[0]=="--archive-upgrade") ArchiveChecks.Upgrade(temporary,Check);
+        if (args[0]=="--delete") DeleteChecks.Run(temporary,Check);
+        if (args[0]=="--group-meter") await GroupReplyChecks.GroupMeter(temporary,Check);
+        if (args[0]=="--group-online") await GroupOnlineChecks.Run(temporary,Check);
+        if (args[0]=="--group-history") await GroupHistoryChecks.Run(temporary,Check);
+        if (args[0]=="--group-online-crash") await GroupReplyChecks.OnlineCrash(temporary,Check);
+        if (args[0]=="--cross") await GroupReplyChecks.Cross(temporary,Check);
+        if (args[0]=="--group-replies") await GroupReplyChecks.Run(temporary,Check);
+        if (args[0]=="--group-crash") await GroupReplyChecks.Crash(temporary,Check);
+        if (args[0]=="--groups") await GroupChecks.Run(temporary,Check);
         if (args[0]=="--sqlite-receipts") await SqliteReceiptChecks.Run(temporary,Check);
         if (args[0]=="--journal-concurrency") await CallJournalConcurrencyChecks.Run(temporary,Check);
         if (args[0]=="--character-trial") await CharacterTrialChecks.Run(temporary,Check);
@@ -191,6 +202,17 @@ try
     await OnlineChatChecks.Run(profile,Check);
     await ChatPreviewRaces.Run(profile,Check);
     await ChatChecks.Run(profile, Check);
+    await GroupChecks.Run(profile,Check);
+    await GroupReplyChecks.Cross(profile,Check);
+    await GroupReplyChecks.Run(profile,Check);
+    await GroupReplyChecks.Crash(profile,Check);
+    await GroupOnlineChecks.Run(profile,Check);
+    await GroupHistoryChecks.Run(profile,Check);
+    await GroupReplyChecks.OnlineCrash(profile,Check);
+    await ArchiveChecks.Run(profile,Check);
+    await ArchiveSourceChecks.Run(profile,Check);
+    ArchiveChecks.Upgrade(profile,Check);
+    DeleteChecks.Run(profile,Check);
     await ChatIntegrityChecks.Run(profile,Check);
     await ReceiptChecks.Run(profile,Check);
     await CallJournalConcurrencyChecks.Run(profile,Check);

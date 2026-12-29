@@ -59,7 +59,10 @@ public sealed partial class CreationStudio
             texts.Add($"{CreationOutput.Label(f.Section)}：{f.Text}");
         }
         if(input.References.Contains("name") && m.Name.Length>0) { texts.Insert(0,"姓名："+m.Name); shared.Add("name"); }
-        return (world,string.Join("\n",texts),CallPlan.Hash(new {row.CardId,row.BaseRevision,version,world,included,texts}),omitted,shared.ToArray());
+        var digest=CallPlan.Hash(new {row.CardId,row.BaseRevision,version,world,included,texts});
+        if(row.CardId is Guid subject)digest=Archives.Bind(db,"card",subject,digest);
+        if(input.WorldId is Guid source)digest=Archives.Bind(db,"world",source,digest);
+        return (world,string.Join("\n",texts),digest,omitted,shared.ToArray());
     }
 
     // 方向可以继续改写，但不能借融合或后续追问把受限输入带到另一服务。

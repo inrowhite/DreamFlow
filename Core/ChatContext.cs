@@ -71,7 +71,7 @@ public sealed partial class PrivateChat
             branch.WorldId,branch.Id,actor.Id,[actor.Id,user.Id],provider.Id))
             .Where(f=>Sections.ContainsKey(f.Content.Section) && !string.IsNullOrWhiteSpace(f.Content.Text))
             .Select(f=>new ChatMaterial(CallPlan.Hash(new {f.Id,f.Content}),Sections[f.Content.Section],f.Content.Text)).ToArray();
-        var place=actor.EnvironmentId==user.EnvironmentId?"双方在同一生活环境，通过文字交流。":
+        var place=LifeContact.Evaluate(db,branch.Id,actor,user).SameEnvironment?"双方在同一生活环境，通过文字交流。":
             "双方通过文字远程联系，不能安排线下接触。";
         var basis=CallPlan.Hash(new {room.Id,branch.WorldId,identity,environment,place,provider?.Revision,
             Receiver=provider?.Id,available,agent.UseHistory});

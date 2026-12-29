@@ -8,6 +8,22 @@ export type WorldDraft = {cover?:{id:string|null};operationId:string;action:stri
   sources:string[];includeBranches:boolean}
 const stable = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 function blank() { return { world: '', branch: '', scroll: 0 } }
+// 只在完整读取世界目录后整理失效的位置。非空随手记和未完成的编辑仍按原标识保留。
+export function reconcileWorlds(ui:ReturnType<typeof initial>,ids:Set<string>){
+  const retained=new Set(Object.keys(ui.drafts).filter(k=>ui.drafts[k].text).map(k=>k.split('/')[1]))
+  if(ui.worldDraft?.worldId)retained.add(ui.worldDraft.worldId)
+  const missing=(id:string)=>stable.test(id) && !ids.has(id) && !retained.has(id)
+  if(typeof ui.active==='string' && missing(ui.active)){
+    if(!ui.tabs.includes(0))ui.tabs.push(0)
+    ui.active=0
+  }
+  if(ui.tabs.some(id=>typeof id==='string' && missing(id)))
+    ui.tabs=ui.tabs.filter(id=>typeof id!=='string' || !missing(id))
+  if(ui.recent.some(missing))ui.recent=ui.recent.filter(id=>!missing(id))
+  for(const id of Object.keys(ui.objects))if(missing(id))delete ui.objects[id]
+  for(const view of ui.views)if(missing(view.world))Object.assign(view,blank())
+  for(const key of Object.keys(ui.drafts))if(missing(key.split('/')[1]))delete ui.drafts[key]
+}
 export function initial() {
   return { schema:2, active:0 as Tab, tabs:[0] as Tab[], views:Array.from({length:6},blank),
     objects:{} as Record<string,View>, recent:[] as string[],

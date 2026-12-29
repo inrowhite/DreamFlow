@@ -17,6 +17,11 @@ const guid=(id:unknown)=>typeof id==='string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}
 // 只读核对与执行发送始终走不同端点。无记录时仍可能有在途事务。
 export async function checkSend(post:Post,cmd:Send):Promise<Outcome>{
   try{
+    if(cmd.mode==='group'){
+      const result=await post('groups/status',cmd)
+      if(result.state==='committed' && result.id===cmd.messageId && guid(result.id))return {state:'committed'}
+      return {state:result.state==='unknown'?'unknown':'unavailable'}
+    }
     const result=await post('chat/status',cmd)
     if(result.state==='committed' && guid(result.turnId))return {state:'committed'}
     if(result.state==='rejected' && result.turnId==null)return {state:'rejected',reason:'原操作与已保存的记录不一致。'}
@@ -27,6 +32,10 @@ export async function checkSend(post:Post,cmd:Send):Promise<Outcome>{
 
 async function execute(post:Post,cmd:Send):Promise<Outcome>{
   try{
+    if(cmd.mode==='group'){
+      const result=await post('groups/send',cmd)
+      return {state:result.id===cmd.messageId && guid(result.id)?'committed':'unavailable'}
+    }
     const result=await post('chat/send',cmd)
     if(guid(result.turnId) && result.estimate==null && result.budget==null && result.currency==null)
       return {state:'committed'}
@@ -61,7 +70,7 @@ export function cancelCost(d:Local,storage:Storage){
 
 // 发送快照与下一条输入分离。旧草稿写入结束后才固定命令中的修订号。
 // 未确认前，下一条输入只写恢复副本，避免与发送事务争用同一草稿修订。
-export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,preview?:string){
+export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,preview?:string,stamp?:string){
   if(d.busy || d.held)return false
   if(d.mode==='online' && (!d.sending && (!preview || d.dirty) || intent==='resend'))return false
   let cmd=d.sending
@@ -76,7 +85,7 @@ export async function submit(d:Local,intent:Intent,post:Post,storage:Storage,pre
     if(!cmd){
       const retry=typeof intent==='object'?intent:undefined
       const saved=storage.save(d)
-      cmd={...(d.mode==='online'?{mode:'online' as const,preview}:{}),operationId:crypto.randomUUID(),conversationId:d.conversationId,revision:d.revision,
+      cmd={...(d.mode==='group'?{mode:'group' as const,stamp}:d.mode==='online'?{mode:'online' as const,preview}:{}),operationId:crypto.randomUUID(),conversationId:d.conversationId,revision:d.revision,
         messageId:retry?.messageId??crypto.randomUUID(),text:retry?'':d.text,retry:retry?.rewrite?undefined:retry?.id,rewrite:retry?.rewrite}
       d.sending=cmd
       d.preparing=true

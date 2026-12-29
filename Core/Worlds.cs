@@ -107,6 +107,14 @@ public sealed class Worlds(Profile profile)
         return branch;
     }
 
+    internal static Branch IndependentLife(Store db,World world,Branch origin,string name)
+    {
+        var mapped=PeopleBranches.CopyFixed(db,origin);
+        var branch=AddBranch(db,world,name,"life",false,Latest(db,world.Id).Id,origin:origin,revisions:mapped);
+        Update(db,world,world);
+        return branch;
+    }
+
     // 正式入口与手动新建分开。调用者可传入现有业务事务，浏览和临时试聊不会进入这里。
     internal static WorldResult EnsureDefault(Store db, string purpose, Guid? worldId = null, Guid? branchId = null)
     {
@@ -224,6 +232,11 @@ public sealed class Worlds(Profile profile)
                 break;
             case "archive":
             case "restore":
+                Archives.WorldChanged(db,current.Id,c.Action=="archive");
+                // 任何世界归档后，即使立即恢复也不能重获旧请求的提交资格。
+                if(c.Action=="archive")
+                    foreach(var life in branches.ToArray())
+                        db.Entry(life).Property(b=>b.Revision).CurrentValue=Guid.NewGuid();
                 Update(db, current, current with { Archived = c.Action == "archive" });
                 break;
             case "branch":

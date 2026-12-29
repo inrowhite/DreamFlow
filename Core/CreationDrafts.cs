@@ -53,9 +53,9 @@ public sealed partial class CreationStudio(ModelCallExecutor demo,ModelCallExecu
         if(row.CardId is Guid id)
         {
             var card=db.CharacterCards.Find(id);
-            if(card==null || card.WorldId is Guid world && db.Worlds.Find(world) is not {Archived:false} ||
+            if(card==null || Archives.Own(db,"card",id) || card.WorldId is Guid world && db.Worlds.Find(world) is not {Archived:false} ||
                 db.CardRevisions.Where(r=>r.CardId==id).OrderByDescending(r=>r.Number).First().Id!=row.BaseRevision)
-                throw new CatalogError("正式角色已有新版或所属世界已归档。保留本稿，请重新核对正式资料。");
+                throw new CatalogError("正式角色已有新版，或角色、世界已归档。保留本稿，请重新核对正式资料。");
         }
     }
     public DraftTitle[] List(string kind)
