@@ -1,0 +1,23 @@
+name: 功能建议 · Feature request
+description: 描述一个希望得到支持的创作或聊天场景
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开反馈。请勿上传 API Key、个人路径、聊天原文、私人图片、作品、数据库或备份。
+        请使用虚构数据复现。涉及安全问题请改用[私密报告](https://github.com/inrowhite/DreamFlow/security/advisories/new)。
+  - type: input
+    id: environment
+    attributes:
+      label: DreamFlow 版本及 Windows 环境
+      placeholder: v0.1.0 / Windows 11 x64
+    validations:
+      required: false
+  - type: textarea
+    id: details
+    attributes:
+      label: 想完成什么？
+      description: 说明你的使用场景、目前的困难和期望的操作方式。
+    validations:
+      required: true

@@ -33,15 +33,25 @@ appsettings.*.json
 /.codex/skills/ui-ux-pro-max/
 /DreamFlow-Code-Review-v0.1.0-alpha.3-Kimi.md
 
-# alpha.4 本机设计评审草稿与原始报告，仓库保留已确认方案、整改及验收记录
-/DreamFlow-Alpha4-Private-Chat-Design-Review.md
-/DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.1-Kimi.md
-/DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.2-3-Kimi.md
-/DreamFlow-PrivateChat-Review-v0.1.0-alpha.4-preview.5-Kimi.md
-
-# alpha.5 本机分轮指令含工作区路径，公开仓库保留计划与验收结论
-/DreamFlow-Alpha5-Preview[1-5]-Prompt.md
-
-# alpha.6 本机指令与旧入口，项目计划和验收报告单独保留
-/DreamFlow-Alpha6-Concentrated-Prompt.md
-/DreamFlow-Alpha6-Preview1-Prompt.md
+# 本机研发计划、评审、阶段验收与预览工具
+/AGENTS.md
+/DreamFlow-*.md
+/Start-Preview.cmd
+/design/design-system/
+/design/preview-v1/
+/.codex/
+/.agents/
+# 资料库与本地运行现场
+Recovery/
+Receipts/
+Database/
+Thumbnails/
+Browser/
+*.parts
+*.sqlite-wal
+*.sqlite-shm
+*.db-wal
+*.db-shm
+*.pem
+*.p12
+*.userprefs

@@ -11,7 +11,8 @@ try {
     if ($LASTEXITCODE) { throw '前端构建失败' }
     dotnet publish Desktop -c Release --self-contained true -p:RestoreLockedMode=true -p:NuGetAudit=false -p:UseSharedCompilation=false -o $stage
     if ($LASTEXITCODE) { throw '发布失败' }
-    Copy-Item portable.md $stage
+    Copy-Item -LiteralPath 'portable.md','LICENSE','THIRD-PARTY-NOTICES.md' -Destination $stage
+    Copy-Item -LiteralPath 'licenses' -Destination $stage -Recurse
     $report = Join-Path (Split-Path $stage) 'smoke.log'
     $errors = Join-Path (Split-Path $stage) 'smoke-errors.log'
     $process = Start-Process -FilePath "$stage/DreamFlow.exe" -ArgumentList '--smoke' -WindowStyle Hidden -Wait -PassThru -RedirectStandardOutput $report -RedirectStandardError $errors

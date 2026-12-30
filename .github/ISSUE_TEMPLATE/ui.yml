@@ -1,0 +1,23 @@
+name: 界面体验 · UI and usability
+description: 反馈布局、缩放、键盘操作与阅读体验
+labels: ["ui-ux"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开反馈。请勿上传 API Key、个人路径、聊天原文、私人图片、作品、数据库或备份。
+        请使用虚构数据复现。涉及安全问题请改用[私密报告](https://github.com/inrowhite/DreamFlow/security/advisories/new)。
+  - type: input
+    id: environment
+    attributes:
+      label: DreamFlow 版本及 Windows 环境
+      placeholder: v0.1.0 / Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 在哪个界面遇到了什么困难？
+      description: 描述页面、操作、屏幕分辨率、系统缩放、窗口尺寸和预期效果。截图请先打码。
+    validations:
+      required: true

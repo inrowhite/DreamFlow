@@ -1,0 +1,23 @@
+name: 模型兼容性 · Model compatibility
+description: 反馈模型目录、请求、流式响应或用量问题
+labels: ["model-compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开反馈。请勿上传 API Key、个人路径、聊天原文、私人图片、作品、数据库或备份。
+        请使用虚构数据复现。涉及安全问题请改用[私密报告](https://github.com/inrowhite/DreamFlow/security/advisories/new)。
+  - type: input
+    id: environment
+    attributes:
+      label: DreamFlow 版本及 Windows 环境
+      placeholder: v0.1.0 / Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 哪个模型和操作遇到了问题？
+      description: 填写服务商公开名称、模型 ID、流式或普通模式、复现步骤和脱敏后的错误码。不要粘贴请求原文。
+    validations:
+      required: true
