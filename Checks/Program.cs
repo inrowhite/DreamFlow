@@ -67,9 +67,22 @@ if(args is ["--preview3-compat",var originalCore])
     return;
 }
 
+if(args is ["--modern-cold-child",var modernRoot,var modernMode])
+{
+    await ModernCold.Child(new Profile(modernRoot),modernMode);
+    return;
+}
+
+if(args is ["--legacy-cold-child",var legacyRoot,var legacyMode])
+{
+    await LegacyCold.Child(new Profile(legacyRoot),legacyMode);
+    return;
+}
+
 if(args is ["--crash",var root,var stage])
 {
-    await CrashChecks.Child(root,stage);
+    if(stage.StartsWith("body-",StringComparison.Ordinal))await RecoveryViews.Child(new Profile(root),stage[5..]);
+    else await CrashChecks.Child(root,stage);
     return;
 }
 
@@ -121,6 +134,34 @@ if (args is ["--archive"] or ["--archive-upgrade"] or ["--delete"] or ["--group-
     }
     finally { Directory.Delete(temporary.Root,true); }
     return;
+}
+
+if(args is ["--examples"] or ["--model-audit"] or ["--backup-audit"] or
+    ["--modern-cold"] or ["--legacy-cold"] or ["--recovery-edges"] or ["--recovery-views"])
+{
+    await Alpha6(args[0]);
+    return;
+}
+
+static async Task Alpha6(string suite)
+{
+    var sample=new Profile(Directory.CreateTempSubdirectory("DreamFlow-"+suite[2..]+"-").FullName);
+    try
+    {
+        Store.Initialize(sample);
+        switch(suite)
+        {
+            case "--modern-cold": await ModernCold.Run(sample,Check); break;
+            case "--legacy-cold": await LegacyCold.Run(sample,Check); break;
+            case "--recovery-edges": await RecoveryEdges.Run(sample,Check); break;
+            case "--recovery-views": await RecoveryViews.Run(sample,Check); break;
+            case "--examples": await ExampleChecks.Run(sample,Check); break;
+            case "--model-audit": await ModelAudit.Run(sample,Check); break;
+            case "--backup-audit": await BackupAudit.Run(sample,Check); break;
+            default: throw new ArgumentException();
+        }
+    }
+    finally { Directory.Delete(sample.Root,true); }
 }
 
 if (args.Length == 1)
@@ -222,6 +263,13 @@ try
     await ChatRaces.Run(profile, Check);
     await OnlineChatRaces.Run(profile,Check);
     await ChatQuality.Run(Check);
+    await Alpha6("--examples");
+    await Alpha6("--model-audit");
+    await Alpha6("--backup-audit");
+    await Alpha6("--modern-cold");
+    await Alpha6("--legacy-cold");
+    await Alpha6("--recovery-edges");
+    await Alpha6("--recovery-views");
     await CrashChecks.Run(profile, Check);
     await OnlineChecks.Run(profile, Check);
     var first = Workspace.Read(profile) with { State = System.Text.Json.JsonSerializer.SerializeToElement(new { sample = 1 }) };

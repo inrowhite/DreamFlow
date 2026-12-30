@@ -20,14 +20,15 @@ static partial class GroupSmoke
             name.Any(c=>!char.IsAsciiLetterOrDigit(c) && c is not ('-' or '.')))throw new InvalidOperationException();
         var root=Path.Combine(Path.GetTempPath(),name);
 #if DEBUG
-        const string expected="DreamFlow.Dev";
+        const string standard="DreamFlow.Dev";
 #else
-        const string expected="DreamFlow";
+        const string standard="DreamFlow";
 #endif
-        if(Path.GetFileName(Profile.Current.Root)!=expected)throw new InvalidOperationException();
+        var version=FileVersionInfo.GetVersionInfo(typeof(Program).Assembly.Location).ProductVersion;
+        if(Profile.Current.Root!=Path.Combine(root,"Local AppData",standard))throw new InvalidOperationException();
         Environment.SetEnvironmentVariable("DREAMFLOW_DATA",root);
         if(Profile.Current.Root!=root)throw new InvalidOperationException();
-        Console.WriteLine($"PASS default {expected}, explicit override, version {FileVersionInfo.GetVersionInfo(typeof(Program).Assembly.Location).ProductVersion}");
+        Console.WriteLine($"PASS default {standard}, explicit override, version {version}");
         return new(root);
     }
 
@@ -40,7 +41,9 @@ static partial class GroupSmoke
 
     internal static int CrossLaunch()=>Pair(Directory.CreateTempSubdirectory(Prefix),false,true);
 
-    static int Pair(DirectoryInfo folder,bool replies,bool cross=false,bool online=false,bool archive=false)
+    internal static int JourneyLaunch(string journey)=>Pair(Directory.CreateTempSubdirectory(Prefix),false,journey:journey);
+
+    static int Pair(DirectoryInfo folder,bool replies,bool cross=false,bool online=false,bool archive=false,string? journey=null)
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
         foreach(var restart in new[]{false,true})
@@ -52,8 +55,14 @@ static partial class GroupSmoke
             if(Path.GetFileNameWithoutExtension(exe).Equals("dotnet",StringComparison.OrdinalIgnoreCase))
                 info.ArgumentList.Add(typeof(Program).Assembly.Location);
             info.Environment.Remove("DREAMFLOW_DATA");
+            info.Environment["LOCALAPPDATA"]=Path.Combine(folder.FullName,"Local AppData");
             info.Environment[Variable]=folder.Name;
             info.ArgumentList.Add("--group-child");
+            if(journey!=null)
+            {
+                info.ArgumentList.Add("--journey-child");
+                info.ArgumentList.Add(journey);
+            }
             if(archive)info.ArgumentList.Add("--archive-child");
             if(online)info.ArgumentList.Add("--group-online-child");
             if(cross)info.ArgumentList.Add("--cross-child");
@@ -68,7 +77,7 @@ static partial class GroupSmoke
             if(child.ExitCode!=0)return child.ExitCode;
             Console.WriteLine($"PASS group desktop process exited restart={restart}");
         }
-        if(online || archive)return 0;
+        if(online || archive || journey!=null)return 0;
         var profile=new Profile(folder.FullName);
         using var db=new Store(profile.Database);
         if(cross)
@@ -172,6 +181,11 @@ static partial class GroupSmoke
               select=t=>many('[data-room]').find(e=>e.innerText.includes(t)).click(),
               clean=()=>!/(私聊原文|私聊草稿|不可见资料|隐蔽动机|作者备注)/.test(el('.conversation').innerText+el('.group-space').innerText)
             """);
+        if(Environment.GetCommandLineArgs().Contains("--journey-child"))
+        {
+            await Journey(window,profile,restart,expect,Js,Capture,server);
+            return;
+        }
         if(Environment.GetCommandLineArgs().Contains("--archive-child"))
         {
             await Archive(window,profile,restart,expect,Js,Capture,server);

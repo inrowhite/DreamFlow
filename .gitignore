@@ -41,3 +41,7 @@ appsettings.*.json
 
 # alpha.5 本机分轮指令含工作区路径，公开仓库保留计划与验收结论
 /DreamFlow-Alpha5-Preview[1-5]-Prompt.md
+
+# alpha.6 本机指令与旧入口，项目计划和验收报告单独保留
+/DreamFlow-Alpha6-Concentrated-Prompt.md
+/DreamFlow-Alpha6-Preview1-Prompt.md

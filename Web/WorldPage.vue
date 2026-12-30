@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import CreationStudio from './CreationStudio.vue'
+import ExampleDialog from './ExampleDialog.vue'
 import ArchiveDialog from './ArchiveDialog.vue'
 import { Sparkles, Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, Trash2, X } from '@lucide/vue'
 import ImageField from './ImageField.vue'
@@ -10,7 +11,7 @@ import type { initial, WorldDraft } from './layout'
 
 const props=defineProps<{worlds:World[];current?:World;ui:ReturnType<typeof initial>;
   loading:boolean;error:string;refresh:()=>Promise<void>;prepareArchive:()=>Promise<boolean>}>()
-const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[]}>()
+const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[];chat:[id:string]}>()
 const occupants=ref<Record<string,{name:string;environment:string|null;shared:string[]}[]>>({})
 watch(()=>props.current,async world=>{
   occupants.value={}
@@ -50,6 +51,11 @@ const saving=ref(false), uploading=ref(false)
 const failure=ref('')
 const conflict=ref(false)
 const notice=ref('')
+const example=ref<InstanceType<typeof ExampleDialog>>()
+function visit(world:string,branch:string,group:string|null){
+  if(group)emit('chat',group)
+  else emit('open',world,branch)
+}
 const archive=ref<InstanceType<typeof ArchiveDialog>>()
 function manage(action:'archive'|'restore'|'delete'){
   const w=props.current
@@ -191,6 +197,7 @@ function kind(w:World) {
       未完成的{{ labels[ui.worldDraft.action] }} · {{ ui.worldDraft.name || '尚未命名' }}
       <button @click="form=ui.worldDraft;focusDialog()">继续编辑</button>
     </div>
+    <ExampleDialog ref="example" :prepare="prepareArchive" :refresh="refresh" @visit="visit"/>
     <ArchiveDialog ref="archive" :current="current?.id" :prepare="prepareArchive" @applied="applied" @refresh="refresh"/>
     <CreationStudio ref="studio" kind="world" :search="search" :hide-drafts="!!current || filter===5" :worlds="worlds" @saved="created"/>
     <p v-if="notice" role="status" class="world-success">{{ notice }}</p>
@@ -257,7 +264,10 @@ function kind(w:World) {
         <div class="world-row filters">
           <button v-for="(label,i) in filters" :key="label" :data-archived-world="i===5?'':undefined" :aria-pressed="filter===i" @click="filter=i">{{ label }}</button>
         </div>
-        <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感创建</button>
+        <div class="world-row">
+          <button data-examples :disabled="!connected" @click="example?.open()"><Globe/>九州仙途示例</button>
+          <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感创建</button>
+        </div>
         <label class="world-search"><Search/><input type="search" placeholder="搜索世界名称" aria-label="搜索世界名称" v-model="search"/></label>
       </div>
       <div v-if="visible.length" class="world-grid">
@@ -277,7 +287,10 @@ function kind(w:World) {
           <button data-new-world class="world-primary" @click="create"><Plus/>创建第一个世界</button>
           <button data-begin-person @click="emit('beginPerson')"><Pencil/>先写一个角色</button>
         </div>
-        <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感构思世界</button>
+        <div class="world-row start-world">
+          <button data-examples class="world-idea" :disabled="!connected" @click="example?.open()"><Globe/>体验「九州仙途」</button>
+          <button data-ai-world class="world-idea" @click="studio?.open()"><Sparkles/>从灵感构思世界</button>
+        </div>
         <div class="guide" v-if="ui.welcome">
           <button @click="emit('launch',1)">浏览角色图鉴</button><button @click="emit('launch',5)">了解模型与费用</button>
           <button @click="ui.welcome=false">隐藏引导</button>

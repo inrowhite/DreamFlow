@@ -111,6 +111,15 @@ sealed class LocalServer : IDisposable
         app.MapGet("/api/worlds", worlds.List);
         app.MapPost("/api/worlds", (WorldCommand command) => command.Action is "archive" or "restore"
             ? throw new CatalogError("请先查看归档或恢复影响。") : worlds.Apply(command));
+        var examples=new Examples(profile);
+        app.MapGet("/api/examples",examples.Preview);
+        app.MapPost("/api/examples/status",(ExampleCommand command)=>examples.Status(command));
+        app.MapPost("/api/examples",async (ExampleCommand command,IHubContext<Changes> events)=>{
+            var result=examples.Execute(command);
+            await events.Clients.All.SendAsync("archive");
+            await events.Clients.All.SendAsync("chat");
+            return result;
+        });
         var archives=new Archives(profile);
         app.MapPost("/api/archive/preview",(ArchiveTarget target)=>archives.Preview(target));
         app.MapPost("/api/archive/status",(ArchiveCommand command)=>archives.Status(command));

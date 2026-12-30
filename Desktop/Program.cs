@@ -22,6 +22,8 @@ static class Program
                 else MessageBox.Show(message, "DreamFlow");
                 return 4;
             }
+            if(args is ["--journey-smoke"] or ["--example-smoke"] or ["--example-clean-smoke"])
+                return GroupSmoke.JourneyLaunch(args[0]);
             if(args is ["--archive-smoke"])return GroupSmoke.ArchiveLaunch();
             if(args is ["--group-online-smoke"])return GroupSmoke.OnlineLaunch();
             if(args is ["--cross-smoke"])return GroupSmoke.CrossLaunch();
@@ -132,7 +134,7 @@ static class Program
         using var activation = new InstanceActivation(profile);
         int result = 1;
         int scriptErrors=0,unhandled=0;
-        using var timeout = new System.Windows.Forms.Timer { Interval = group && Environment.GetCommandLineArgs().Contains("--archive-child") ? 300000 : 120000 };
+        using var timeout = new System.Windows.Forms.Timer { Interval = group && Environment.GetCommandLineArgs().Any(a=>a is "--archive-child" or "--journey-child") ? 300000 : 120000 };
         timeout.Tick += (_, _) => { result = 1; window.Stop(); };
         if (smoke) timeout.Start();
 

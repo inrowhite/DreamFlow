@@ -233,6 +233,8 @@ public sealed class Archives(Profile profile)
         return new ArchiveReceipt(true);
     });
 
+    internal static void ArchiveCard(Store db,Guid id)=>Change(db,"card",id,true,Targets(db,"card",id));
+
     internal static void WorldChanged(Store db,Guid id,bool archive)
     {
         if(db.HasArchives)Change(db,"world",id,archive,Targets(db,"world",id));

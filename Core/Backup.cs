@@ -10,12 +10,19 @@ public static class Backup
     record Entry(string Path, long Length, string Hash);
     record Manifest(int Format, string[] Migrations, Entry[] Files);
 
+    // 资料库位置由用户选择。库内受管目录和文件都不能借联接越出该范围。
+    static FileAttributes Local(string path)
+    {
+        var flags = File.GetAttributes(path);
+        if (flags.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("备份不支持链接，请检查资料目录。");
+        return flags;
+    }
+
     static IEnumerable<string> Resources(string root)
     {
         foreach (var item in Directory.EnumerateFileSystemEntries(root))
         {
-            var flags = File.GetAttributes(item);
-            if (flags.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("不支持链接");
+            var flags = Local(item);
             if (flags.HasFlag(FileAttributes.Directory))
             {
                 foreach (var file in Resources(item)) yield return file;
@@ -71,8 +78,11 @@ public static class Backup
 
     public static void Verify(string root)
     {
-        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(root, "manifest.json")))!;
         var profile = new Profile(root);
+        Staging.CheckProfile(profile);
+        var path = Path.Combine(root, "manifest.json");
+        Local(path);
+        var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(path))!;
         var files = Resources(Path.Combine(root, "Resources")).Prepend(profile.Database);
         if (manifest.Format != 1 || !manifest.Migrations.SequenceEqual(Inspect(profile.Database)) ||
             !files.Select(f => Describe(root, f)).OrderBy(x => x.Path, StringComparer.Ordinal)
@@ -93,6 +103,7 @@ public static class Backup
     {
         lock (Writes.Gate)
         {
+            Staging.CheckProfile(profile);
             var name = $"{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
             string final = Path.Combine(profile.Root, "Backups", name);
             var resources = Resources(Path.Combine(profile.Root, "Resources")).ToArray();

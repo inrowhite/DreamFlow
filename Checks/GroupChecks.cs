@@ -121,8 +121,8 @@ static class GroupChecks
             chat.Page(first).Input==original.Input && chat.Page(first).Items.SequenceEqual(original.Items),"restart preserves private and group drafts and anchors");
         using(var db=new Store(p.Database))
         {
-            check(db.Database.GetAppliedMigrations().Count()==21 && db.GroupPosts.Count()==6 && db.GroupVersions.Count()==6 &&
-                db.GroupInputs.Count()==2 && db.GroupSeats.Count()==6,"schema 21 and exact group row counts");
+            check(db.Database.GetAppliedMigrations().Count()==22 && db.GroupPosts.Count()==6 && db.GroupVersions.Count()==6 &&
+                db.GroupInputs.Count()==2 && db.GroupSeats.Count()==6,"schema 22 and exact group row counts");
             Reject(()=>db.Database.ExecuteSqlInterpolated($"UPDATE ConversationMembers SET Nickname='x' WHERE ConversationId={a}"),"member set frozen");
             Reject(()=>db.Database.ExecuteSqlInterpolated($"UPDATE ConversationScopes SET LastSequence=99 WHERE Id={a}"),"no cursor jump");
             Reject(()=>db.Database.ExecuteSqlInterpolated($"UPDATE GroupPosts SET SenderId={actor.Id} WHERE ConversationId={a}"),"no speaker rewrite");

@@ -71,7 +71,7 @@ public sealed class ModelCallExecutor : IDisposable
         lock(sync) return active.TryGetValue(id,out var job)?job.Handle.Finished:Task.CompletedTask;
     }
 
-    internal const string Interrupted="本机收件或结算中断，用量可能未保存。请检查磁盘并重启核对流水，勿重复发送。";
+    internal const string Interrupted="本机收件或结算中断，用量可能未保存。请检查磁盘、解除文件占用，完全退出后重启核对草稿和流水，勿重复发送。";
 
     // 查询可能位于写事务内。Submit 先取 sync 再进写事务，此处绝不反向等待。
     internal bool InterruptedCall(ModelCall row)

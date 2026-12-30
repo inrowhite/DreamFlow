@@ -38,7 +38,7 @@ public sealed partial class GroupChat(Profile profile,ModelCallExecutor? simulat
     });
 
     public GroupPlan Plan(Guid world,Guid? branch)=>Read(db=>Plan(db,world,branch));
-    static GroupPlan Plan(Store db,Guid world,Guid? branch)
+    internal static GroupPlan Plan(Store db,Guid world,Guid? branch)
     {
         if(db.Worlds.Find(world) is not {Archived:false,IsSpace:false} w)throw Changed();
         var latest=db.WorldRevisions.Where(r=>r.WorldId==world).OrderByDescending(r=>r.Number).First();
@@ -110,7 +110,9 @@ public sealed partial class GroupChat(Profile profile,ModelCallExecutor? simulat
     public GroupResult OpenStatus(OpenGroup cmd)=>Read(db=>Result(Replay(db,cmd.OperationId,"open",Digest(cmd),cmd.Intent)));
     static GroupResult Result(GroupOperation? receipt)=>receipt==null?new("unknown"):new("committed",receipt.Result);
 
-    public Guid Open(OpenGroup cmd)=>Writes.Run(profile,db=>{
+    public Guid Open(OpenGroup cmd)=>Writes.Run(profile,db=>Open(db,cmd));
+    internal static Guid Open(Store db,OpenGroup cmd)
+    {
         var digest=Digest(cmd);
         if(Replay(db,cmd.OperationId,"open",digest,cmd.Intent) is {} prior)return prior.Result;
         Guid Remember(Guid id)
@@ -161,7 +163,7 @@ public sealed partial class GroupChat(Profile profile,ModelCallExecutor? simulat
         db.GroupRooms.Add(new(id,branch,user.Id,cmd.Intent,digest,cmd.Label.Trim(),cmd.Origin,cmd.Rules,cmd.Cover,DateTimeOffset.UtcNow));
         db.GroupInputs.Add(new(id,0,"",0,0,true));
         return Remember(id);
-    });
+    }
 
     static Guid Place(Store db,GroupCandidate source,Guid operation,Guid world,Guid branch,Guid? environment)
     {

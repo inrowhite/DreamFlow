@@ -40,6 +40,8 @@ public sealed class Store(string file) : DbContext
     // 只为升级测试保留旧库读取路径。已升级的库若缺表必须报错。
     public DbSet<ArchiveState> ArchiveStates => Set<ArchiveState>();
     public DbSet<ArchiveOperation> ArchiveOperations => Set<ArchiveOperation>();
+    public DbSet<ExampleBatch> ExampleBatches => Set<ExampleBatch>();
+    public DbSet<ExampleReceipt> ExampleReceipts => Set<ExampleReceipt>();
     bool? archives;
     internal bool HasArchives => archives??=Database.GetAppliedMigrations().Contains(ArchiveManagementSchema.Id);
     bool? revisions;
@@ -129,6 +131,7 @@ public sealed class Store(string file) : DbContext
         CrossGroupSchema.Configure(model);
         GroupRequestSchema.Configure(model);
         ArchiveManagementSchema.Configure(model);
+        ExampleSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>
@@ -138,6 +141,7 @@ public sealed class Store(string file) : DbContext
 
     public static void Initialize(Profile profile, Action<string>? stage = null)
     {
+        Staging.CheckProfile(profile);
         foreach (var dir in new[] { "Database", "Resources", "Logs", "Temp", "Backups" })
             Directory.CreateDirectory(Path.Combine(profile.Root, dir));
         Staging.Recover(profile);

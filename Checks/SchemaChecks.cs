@@ -14,7 +14,7 @@ static class SchemaChecks
          'CharacterCards','CardRevisions','ProfileFragments','Instances','InitialRelations',
          'ConversationScopes','ConversationMembers','PersonOperations','Assets','ImageSizes','Visuals','AlbumItems','Disclosures','ModelCalls',
          'CreationDrafts','CreationJobs','ChatThreads','ChatMessages','ChatVersions','ChatTurns','ChatInputs','ChatOperations','ChatStates','ChatPermits','ChatRegenerations','ChatChanges',
-         'GroupRooms','GroupSeats','GroupPosts','GroupVersions','GroupInputs','GroupOperations','GroupRevisions','GroupEntries','GroupRounds','GroupDeliveries','GroupIntroductions','GroupRequests','GroupChanges','ArchiveStates','ArchiveOperations')
+         'GroupRooms','GroupSeats','GroupPosts','GroupVersions','GroupInputs','GroupOperations','GroupRevisions','GroupEntries','GroupRounds','GroupDeliveries','GroupIntroductions','GroupRequests','GroupChanges','ArchiveStates','ArchiveOperations','ExampleBatches','ExampleReceipts')
         """;
 
     static IEnumerable<string> Read(SqliteConnection connection, string query)
@@ -66,9 +66,9 @@ static class SchemaChecks
         command.CommandText = model.Database.GenerateCreateScript();
         command.ExecuteNonQuery();
         var contract = Contract(expected);
-        check(contract.Count(x=>x.Contains("|CHECK("))==33,"33 model checks including private and group chat");
+        check(contract.Count(x=>x.Contains("|CHECK("))==35,"35 model checks including chats and example ownership");
         string[]? baseline = null;
-        foreach (var from in new[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20})
+        foreach (var from in new[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21})
         {
             var profile = new Profile(Path.Combine(parent.Root,"schema-"+from));
             if (from>0)
@@ -89,7 +89,7 @@ static class SchemaChecks
             baseline ??= schema;
             check(baseline.SequenceEqual(schema) && schema.Any(s=>s.StartsWith("trigger|Validate_Instances_INSERT|")) &&
                 Read(db,"PRAGMA integrity_check").Single()=="ok" && !Read(db,"PRAGMA foreign_key_check").Any() &&
-                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="21",$"identical SQLite schema and triggers from {from}");
+                Read(db,"SELECT count(*) FROM __EFMigrationsHistory").Single()=="22",$"identical SQLite schema and triggers from {from}");
         }
         UpgradeCalls(parent,check);
         UpgradeCreation(parent,check);
@@ -126,7 +126,7 @@ static class SchemaChecks
             try {Store.Initialize(p,s=>{if(s==point) throw new OperationCanceledException();});}
             catch(OperationCanceledException) when(point!="ok") { }
             using var db=new Store(p.Database);
-            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?21:11) && db.ModelCalls.Single()==call &&
+            check(db.Database.GetAppliedMigrations().Count()==(point=="ok"?22:11) && db.ModelCalls.Single()==call &&
                 db.Charges(false).Single()==log && db.CardRevisions.Single().CardId==card &&
                 db.ProfileFragments.Single() is {Text:"旧版本文",Visibility:"author",LocalOnly:true} &&
                 db.Visuals.Single().Avatar==asset.Id &&

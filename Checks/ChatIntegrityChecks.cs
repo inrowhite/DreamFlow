@@ -55,14 +55,14 @@ static class ChatIntegrityChecks
         Writes.Run(nineteen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group20_Change"));
         Store.Initialize(nineteen);
         Store.Initialize(nineteen);
-        check(Snapshot(nineteen,21).Length>0,"v19 retry and reopen at v21");
+        check(Snapshot(nineteen,22).Length>0,"v19 retry and reopen at v22");
         var eighteen=Old(parent,"v18-cross",18);
         Writes.Run(eighteen,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Group19_Post BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
         FailUpgrade(eighteen,18,"Group19_Post",check);
         Writes.Run(eighteen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group19_Post"));
         Store.Initialize(eighteen);
         Store.Initialize(eighteen);
-        check(Snapshot(eighteen,21).Length>0,"v18 retry and reopen at v21");
+        check(Snapshot(eighteen,22).Length>0,"v18 retry and reopen at v22");
 
         var seventeen=Old(parent,"v17-group",17);
         Writes.Run(seventeen,db=>db.Database.ExecuteSqlRaw("CREATE TRIGGER Group18_Post BEFORE INSERT ON Settings BEGIN SELECT 1; END"));
@@ -70,7 +70,7 @@ static class ChatIntegrityChecks
         Writes.Run(seventeen,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Group18_Post"));
         Store.Initialize(seventeen);
         Store.Initialize(seventeen);
-        check(Snapshot(seventeen,21).Length>0,"v17 retry and reopen at v21");
+        check(Snapshot(seventeen,22).Length>0,"v17 retry and reopen at v22");
 
         var source16=Old(parent,"v16-history",16);
         var sixteen=source16;
@@ -120,11 +120,11 @@ static class ChatIntegrityChecks
             using var upgraded=new Store(sixteen.Database);
             using var demo=new ModelCallExecutor(sixteen,new MockCompletions());
             var service=new PrivateChat(demo);
-            check(v16==Snapshot(sixteen,21) && upgraded.Instances.Single(i=>i.CardRevisionId==null)==user &&
+            check(v16==Snapshot(sixteen,22) && upgraded.Instances.Single(i=>i.CardRevisionId==null)==user &&
                 upgraded.ChatChanges.Count()==1 && upgraded.Charges(true).Single().State=="pending" &&
                 service.Page(privateRoom) is {Items.Length:1,Input:{Text:"保留草稿",Anchor:1,AlignEnd:false}} &&
                 service.Retired(privateRoom,null).Single().Avatar==upgraded.Assets.Single().Id &&
-                !upgraded.GroupRooms.Any(),"v16 to v21 keeps private revision, identity, media, pending charge, draft and anchor");
+                !upgraded.GroupRooms.Any(),"v16 to v22 keeps private revision, identity, media, pending charge, draft and anchor");
         }
         Backup.Verify(Backup.Create(sixteen));
         check(Snapshot(source16,16)==before16,"v16 original intact after upgrade of independent copy");
@@ -168,7 +168,7 @@ static class ChatIntegrityChecks
         Store.Initialize(p);
         using var local=new ModelCallExecutor(p,new MockCompletions());
         var page=new PrivateChat(local).Page(room);
-        check(Snapshot(p,21)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
+        check(Snapshot(p,22)==before && page is {Items.Length:2,Input.Text:"未发文字",Input.Caret:3,Input.Anchor:1} &&
             page.Items[1].Avatar==art.Id && (await new Images(p).Read(art.Id,false)).Bytes.SequenceEqual(encoded.ToArray()),
             "populated v13 upgrade keeps transcript, draft, cursor, read mark, resources, operations and both ledgers");
         Backup.Verify(Backup.Create(p));
@@ -185,8 +185,8 @@ static class ChatIntegrityChecks
             Writes.Run(prior,db=>db.Database.ExecuteSqlRaw("DROP TRIGGER Chat15_Source"));
             var snapshot=Snapshot(prior,14);
             Store.Initialize(prior);
-            check(Snapshot(prior,21)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
-                "v14 to v21 preserves both sides, draft, operations, calls and charges");
+            check(Snapshot(prior,22)==snapshot && chat.Page(previous) is {Items.Length:2,Input.Text:"第十四版草稿"},
+                "v14 to v22 preserves both sides, draft, operations, calls and charges");
             Backup.Verify(Backup.Create(prior));
         }
 
@@ -203,7 +203,7 @@ static class ChatIntegrityChecks
             Writes.Run(fifteen,db=>db.Database.ExecuteSqlRaw("DROP TABLE ChatChanges"));
             var saved=Snapshot(fifteen,15);
             Store.Initialize(fifteen);
-            check(Snapshot(fifteen,21)==saved && chat.Page(id15) is {Input.Anchor:1,OnlineInput.Text:"在线草稿",Items.Length:2},
+            check(Snapshot(fifteen,22)==saved && chat.Page(id15) is {Input.Anchor:1,OnlineInput.Text:"在线草稿",Items.Length:2},
                 "v15 history, read position, separate online draft and ledger survive retry");
         }
         var orphan=Old(parent,"v15-orphan",15);

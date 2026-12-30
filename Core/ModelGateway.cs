@@ -43,6 +43,8 @@ public sealed class ModelGateway : IDisposable
     Task work=Task.CompletedTask;
     long sequence;
     bool closed;
+    bool legacyDeferred;
+    const string LegacyNotice="旧版试聊片段暂时无法读取。请解除占用，完全退出并重启后核对草稿，勿重复发送。";
 
     internal ModelGateway(Profile profile,ICompletions source,Func<Task>? notify=null)
         : this(new ModelCallExecutor(profile,source),notify) { ownsExecutor=true; }
@@ -156,7 +158,23 @@ public sealed class ModelGateway : IDisposable
         if (charge.Details.Origin!=null) { turn=null; return; }
         if (turn.State=="received") CommitLegacy();
         else if (turn.State is "reserved" or "running")
-            Persist(turn with { State="draft", Reply=turn.State=="running" && turn.Reply.Length==0?CallJournal.Read(path+".parts",turn.Id).Text:turn.Reply, Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。" });
+        {
+            var reply=turn.Reply;
+            if (turn.State=="running" && reply.Length==0)
+            {
+                var body=CallJournal.Read(path+".parts",turn.Id);
+                if (body.State==BodyState.Unavailable)
+                {
+                    // 旧流水没有任务索引。只投影提示，保留磁盘上的 running、起始时间及分片。
+                    legacyDeferred=true;
+                    turn=turn with {State="draft",Usage=null,Outcome="结果不明",Notice=LegacyNotice};
+                    return;
+                }
+                reply=body.Text;
+            }
+            Persist(turn with {State="draft",Reply=reply,
+                Notice=charge.State=="released"?"未外发，已释放预留。":"中断后结果不明，未自动重发。"});
+        }
     }
 
     static bool Valid(TrialTurn item)
@@ -202,9 +220,10 @@ public sealed class ModelGateway : IDisposable
         }
     }
 
-    void Idle()
+    void Idle(bool clearing=false)
     {
         if (closed || turn?.State is "running" or "reserved" or "received") throw new CatalogError("试运行仍在进行，请先停止或等待完成。");
+        if (legacyDeferred && !clearing) throw new CatalogError(LegacyNotice);
     }
 
     TrialPreview Build(TrialInput input, Guid id)
@@ -308,17 +327,28 @@ public sealed class ModelGateway : IDisposable
         lock (sync) if (turn?.Id==id && turn.TaskId is Guid task) executor.Stop(task);
     }
 
+    // 先核对旧分片已解锁，清空过程中只共享删除权。删除索引失败时仍保留分片。
+    FileStream? HoldLegacyForClear()
+    {
+        try { return File.Open(path+".parts",FileMode.Open,FileAccess.Read,FileShare.Delete); }
+        catch (FileNotFoundException) { return null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        { throw new CatalogError("旧版试聊片段暂时无法清空，请解除占用后再试。"); }
+    }
+
     public void Clear(Guid id)
     {
         lock (sync)
         {
-            Idle();
+            Idle(clearing:true);
             if ((turn?.Id ?? Guid.Empty)!=id) throw new CatalogError("试聊已变化，请刷新。");
+            using var held=legacyDeferred?HoldLegacyForClear():null;
             ForgetBody(turn);
             File.Delete(path);
             File.Delete(path+".new");
             File.Delete(path+".invalid");
             CallJournal.Delete(path+".parts");
+            legacyDeferred=false;
             history.Clear();
             turn=null;
             preview=null;

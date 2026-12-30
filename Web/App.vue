@@ -25,7 +25,7 @@ const pages = [
   ['小说', '我的书架', '还没有作品', '章节编辑与定稿将在写作模块开放。'],
   ['聊天', '会话', '还没有会话', '新建群聊或从角色图鉴开始私聊。'],
   ['记忆', '记忆管理', '还没有记忆', '记录与来源审核暂未开放。'],
-  ['设置', '设置', '本地数据', '备份包含数据库和资源文件，保存在数据目录的 Backups 文件夹。']
+  ['设置', '设置', '本地数据', '备份将数据库和资源原图保存在数据目录的 Backups 文件夹。包含已保存的草稿、外观历史、示例归属和两本账。']
 ]
 const icons = [Globe, UserRound, BookOpen, MessageSquareMore, Layers, Settings]
 const { copies, discard, recordInput, ui, module, view, current, worlds, catalog, refresh, listing, catalogError,
@@ -122,9 +122,13 @@ const feedback = ref('')
 const section = ref('models')
 const busy = ref(false)
 async function backup() {
-  if (!await flush()) { feedback.value='请先重试保存草稿'; return }
+  if (busy.value || !connected.value) return
   busy.value = true
-  try { feedback.value = '已校验备份 ' + (await api('backup', {})).name }
+  feedback.value = '正在保存并校验备份…'
+  try {
+    if (!await flush()) { feedback.value='请先重试保存草稿'; return }
+    feedback.value = '已校验备份 ' + (await api('backup', {})).name
+  }
   catch (error) {
     feedback.value = error instanceof Error && (error.message.includes('空间不足') || error.message.includes('校验失败'))
       ? error.message : '备份失败，请检查目录权限和剩余空间。'
@@ -202,14 +206,15 @@ async function backup() {
           <section v-show="section==='storage'" class="settings">
           <h2><Archive/>{{ page[2] }}</h2>
           <p>{{ page[3] }}</p>
+          <p>临时试聊和候选正文、尚未入库的收件文件、凭据、缩略图及日志不随备份迁移。请先核对未结算用量，换机需重新配置密钥。</p>
           <p>数据目录</p><code>{{ directory }}</code>
           <ResourceReview v-if="section==='storage'"/>
-          <n-button data-backup type="primary" :loading="busy" :disabled="!connected" @click="backup">立即备份</n-button>
+          <n-button data-backup type="primary" :loading="busy" :disabled="busy || !connected" @click="backup">立即备份</n-button>
           <p role="status">{{ feedback }}</p>
           </section>
         </div>
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
-          :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" :prepare-archive="prepareArchive" @open="open" @launch="launch" @begin-person="beginPerson"/>
+          :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" :prepare-archive="prepareArchive" @open="open" @launch="launch" @begin-person="beginPerson" @chat="enterChat"/>
         <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :prepare-archive="prepareArchive" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
         <ChatPage @catalog="refresh" @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" @worlds="open(0)" @people="open(1)" @notes="ui.panel=!ui.panel"/>
         <section v-else class="empty">

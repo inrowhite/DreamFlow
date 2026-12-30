@@ -4,17 +4,20 @@ public record Profile(string Root)
 {
     public string Database => Path.Combine(Root, "Database", "dreamflow.db");
 
-    public static Profile Current => new(Path.GetFullPath(
-        Environment.GetEnvironmentVariable("DREAMFLOW_DATA") ??
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-#if ALPHA5_PREVIEW5 && DEBUG
-            "DreamFlow.Dev.Alpha5Preview5"
-#elif ALPHA5_PREVIEW5
-            "DreamFlow.Alpha5Preview5"
-#elif DEBUG
-            "DreamFlow.Dev"
+    public static Profile Current
+    {
+        get
+        {
+            var path=Environment.GetEnvironmentVariable("DREAMFLOW_DATA");
+            var local=Environment.GetEnvironmentVariable("LOCALAPPDATA");
+            if(string.IsNullOrEmpty(local))local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+#if DEBUG
+            path ??= Path.Combine(local,"DreamFlow.Dev");
 #else
-            "DreamFlow"
+            path ??= Path.Combine(local,"DreamFlow");
 #endif
-        )));
+            if(!Path.IsPathFullyQualified(path))throw new IOException("请使用绝对资料目录。");
+            return new(Path.GetFullPath(path));
+        }
+    }
 }

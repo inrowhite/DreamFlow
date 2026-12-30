@@ -306,8 +306,16 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
                 var receipt=Decode(row);
                 if (row.Stage is "reserved" or "sent")
                 {
-                    receipt=evidence?.Receipt() ?? new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
-                        null,null,CallJournal.Hash(Inspect(row,out _).Text));
+                    if(evidence!=null)receipt=evidence.Receipt();
+                    else
+                    {
+                        var prefix=Inspect(row,out _);
+                        // 已发且没有收件依据时，暂不可读的空占位不能成为永久摘要。
+                        // 保留原预留和发送检查点，下次启动再核对这一笔。
+                        if(row.Stage=="sent" && prefix.State==BodyState.Unavailable)continue;
+                        receipt=new("结果不明",row.Stage=="reserved"?"未外发，已释放预留。":"中断后结果不明，未自动重发。",
+                            null,null,CallJournal.Hash(prefix.Text));
+                    }
                     Record(row.Id,receipt,evidence==null?null:journal);
                 }
                 if (receipt==null) throw new InvalidDataException("任务收件缺失。");

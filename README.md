@@ -1,8 +1,14 @@
 # DreamFlow
 
-DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者可以从一句人物灵感开始写作，选定故事进度后进入群聊，旁观或接管角色，再把选中的经历带回作品。正式正文由作者采纳，聊天不会自动改写原作。
+DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。v0.1.0 支持手写人物、AI 辅助设定、世界与形象管理、私聊和多人群聊。当前聊天由用户发起。主动生活、小说正文工作台、故事接管和回档按后续里程碑开发。
 
-**当前正式基线 · v0.1.0-alpha.5**　[总控封版记录](./DreamFlow-Alpha5-Release.md) · [归档、恢复与综合验收](./DreamFlow-Alpha5-Preview5-Verification.md) · [群聊、历史和费用](./DreamFlow-Alpha5-Preview4-Verification.md) · [跨界建群](./DreamFlow-Alpha5-Preview3-Verification.md) · [多人回应](./DreamFlow-Alpha5-Preview2-Verification.md) · [建群与单发](./DreamFlow-Alpha5-Preview1-Verification.md)。迁移 21。首次启动前请备份资料并从托盘完全退出旧版。升级后不能再由旧程序打开。
+**当前正式版 · v0.1.0**　[封版记录与验证边界](./DreamFlow-v0.1.0-Release.md) · [便携说明](./portable.md) · [开发计划](./DreamFlow-Development-Plan.md)。Windows x64，迁移 22。升级前请在旧版完成备份并从托盘完全退出。解压至新文件夹，运行 `DreamFlow.exe`。若只想体验，请先把 `DREAMFLOW_DATA` 指向程序目录外的全新绝对路径。
+
+**从九州仙途开始**　在空库「世界」页点「体验『九州仙途』」。已有资料时点「九州仙途示例」。先看人物、分支、同名提示和费用，取消后仍可从空白创作。确认后进入听雨阁，发一句「明天谁先过河？」，再点「模拟回应」。从成员卡进入私聊，可返回原群。导入、查看和本人在群内单发均不调用模型。
+
+**移除或保留**　回到世界列表打开示例，点「预览移除影响」。纯净批次可以归档移出日常使用，重导会创建新批次。若已修改、写入消息或存在引用，整个批次保留，界面列出受阻原因。通过世界、角色和聊天列表可分别管理归档。移除不会清除原图、费用和既有备份。手工创建的同名世界、旧示例随手记和试运行素材不会被认领。
+
+**开发历程**　[alpha.6 集中计划](./DreamFlow-Alpha6-Development-Plan.md) · [示例与联合验收](./DreamFlow-Alpha6-Verification.md) · [冷启动恢复整改](./DreamFlow-Alpha6-Remediation.md) · [alpha.5 封版](./DreamFlow-Alpha5-Release.md) · [归档](./DreamFlow-Alpha5-Preview5-Verification.md) · [群聊与费用](./DreamFlow-Alpha5-Preview4-Verification.md) · [跨界建群](./DreamFlow-Alpha5-Preview3-Verification.md) · [多人回应](./DreamFlow-Alpha5-Preview2-Verification.md) · [建群与单发](./DreamFlow-Alpha5-Preview1-Verification.md)。
 
 **五分钟体验 · 收起听雨阁**
 
@@ -52,7 +58,7 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 **生成与恢复**　收到可靠用量后先在本机记录计量，再核对正文和流水。若提示收件中断，保留原资料目录，检查磁盘和文件占用，完全退出后重启核对。恢复不会自动重发。见[第四轮冒烟稳定性与交接](./DreamFlow-Alpha4-Preview4-Remediation4.md)、[正文并发专项与交接](./DreamFlow-Alpha4-Preview4-Remediation3.md)及[第二轮桌面稳定性记录](./DreamFlow-Alpha4-Preview4-Remediation2.md)。生成中可以查看消息进度、切换会话。重生成完成后可比较候选，采纳前原回复仍有效。生成期间可以提前输入下一条，上一轮回复会在原弹窗内更新。人物临时试聊支持独占文件解锁后恢复及保存丢回包核对。遇到两份不同草稿请先对照，发送结果未确认时不要重复发送。
 
-**alpha.5 正式包启动前请备份**　旧版先完成备份并从托盘完全退出。解压到新文件夹，运行 `DreamFlow.exe`。默认使用 `%LOCALAPPDATA%\DreamFlow`，首次打开会按需升级正式库至迁移 21，旧程序不能再打开升级后的库。预览版试用库不会自动合并。隔离体验请将 `DREAMFLOW_DATA` 指向新的空目录并使用本地模拟。正式版资料以[alpha.5 封版记录](./DreamFlow-Alpha5-Release.md)及原包说明为准。
+**升级与回退**　默认使用 `%LOCALAPPDATA%\DreamFlow`，首次启动时按需升级至迁移 22。请保留升级前独立备份与旧程序。旧程序不能打开升级后的库。内部候选库不会自动合并。应用备份不含凭据、临时正文和独立收件凭据。回退前保留现有资料并核对新增内容、流水和待核费用。
 
 **alpha.4 变化**　角色详情可直接临时试聊，转入私聊时不带历史。消息旁「•••」可查看版本、删除或重生成人物回复。先对照候选，再决定是否采纳。会话设置可切换排列与沉浸式、置顶、免打扰和查看已停用记录。完全退出清理人物试聊，关闭到托盘保留，异常恢复最长 24 小时。
 
@@ -87,7 +93,7 @@ DreamFlow 是面向个人的 Windows 小说创作与角色聊天应用。作者�
 
 **本机图片** 可在世界编辑中设置封面，在个人资料中设置头像，在角色详情中添加多套外观和相册。创建时固定上级选择，后续手动换装。文件选择、拖放或在图片框粘贴，支持静态 PNG、JPEG、WebP。上限及手动核对见[试用说明](./portable.md)。原图纳入备份，缩略图可重建，图片不会随文字发给模型。
 
-**升级** 从 alpha.4 或更早版本更新前请先备份，右键托盘图标完全退出，在新文件夹解压。本版数据库升级至第二十一版，保留原流水与旧 Messages，不自动将旧消息归入新私聊。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
+**升级** 从 alpha.5 或更早版本更新前请先备份，右键托盘图标完全退出，在新文件夹解压。当前源码升级至第二十二版，保留原流水与旧 Messages，不自动将旧消息归入新私聊。不要用旧程序打开升级后的数据库。复制生活分支保留环境的原设定版本。复制来源已变化时，先点「重新核对来源」，核对后再确认。仅响应丢失时直接重试原操作。
 
 **试用角色** 进入「角色 → 手动创建」，用一句灵感、姓名或立绘建立原型。路人到核心共用七组资料。建立世界版本后选择「加入分支」，设置别名、备注和初始关系。修改世界版本后，点「对比差异」逐个勾选要更新的实例。原型改名不改已有世界版本。
 
@@ -160,9 +166,19 @@ dotnet run --project Desktop --no-build -- --smoke
 dotnet run --project Desktop --no-build
 ```
 
-可在构建后单独运行下列检查。每次使用独立临时资料库。A31 只终止本次检查启动的专用子进程。完整 Checks 已包含这些检查。
+可在构建后单独运行下列检查。每次使用独立临时资料库。A31 只终止本次检查启动的专用子进程。完整 Checks 已包含下列 Checks 专项。Desktop 冒烟需要另外串行运行。
 
 ```powershell
+dotnet run --project Checks --no-build -- --modern-cold
+dotnet run --project Checks --no-build -- --legacy-cold
+dotnet run --project Checks --no-build -- --recovery-edges
+dotnet run --project Checks --no-build -- --recovery-views
+dotnet run --project Checks --no-build -- --examples
+dotnet run --project Checks --no-build -- --model-audit
+dotnet run --project Checks --no-build -- --backup-audit
+dotnet run --project Desktop --no-build -- --journey-smoke
+dotnet run --project Desktop --no-build -- --example-smoke
+dotnet run --project Desktop --no-build -- --example-clean-smoke
 dotnet run --project Checks --no-build -- --archive
 dotnet run --project Checks --no-build -- --archive-upgrade
 dotnet run --project Checks --no-build -- --delete
@@ -196,6 +212,7 @@ dotnet run --project Checks --no-build -- --tp01
 dotnet run --project Checks --no-build -- --a31
 ```
 
+- `--examples`、`--model-audit`、`--backup-audit` 已注册到完整 Checks。各自建立合成资料库，在线路径只使用内存传输。三个新桌面入口依次核对无密钥手工创作、示例使用与保护、纯净移除再导入。每个入口启动两个先后独立的进程。实际迁移 21 样本由本机复验工具另外准备。
 - `--archive` 核对多层暂停、恢复、在途、候选及试聊和创作来源。`--archive-upgrade` 故意制造迁移失败，核对原库和备份。`--delete` 使用隔离库执行拒绝、实际删除、重开和中途回滚。三者均计入完整 Checks。实际桌面 `--archive-smoke` 使用独立进程，与其他桌面检查串行。
 - `--group-online` 核对实际 HTTP 消息和双账，`--group-history` 核对候选、删除与版本，`--group-online-crash` 覆盖独立进程中断并包含 `--group-meter` 的断流、写锁与重试。均计入全量 Checks。`--group-online-smoke` 是两个独立桌面进程，使用虚构群与内存 HTTP。与下方专项串行运行。
 - `--cross` 验证三条建群路径、同名两时期、环境必要条件和模拟送达时的变更，已计入完整 Checks。`--cross-smoke` 从空库经真实桌面建立四群和三个私聊，再另起进程重开。每轮给 `DREAMFLOW_PREVIEW` 设置新的截图前缀，见[跨界验收](./DreamFlow-Alpha5-Preview3-Verification.md)。
@@ -215,7 +232,7 @@ dotnet run --project Checks --no-build -- --a31
 - `--chat` 验证私聊服务、非法直写、收件与账本隔离，`--schema` 验证升级、真实 SQL 故障和备份，`--tp01` 验证跨会话交错，`--a31` 验证子进程中断与恢复。单独运行 `dotnet run --project Desktop --no-build -- --chat-smoke` 可复验桌面私聊，完整 `--smoke` 已包含。设置 `DREAMFLOW_PREVIEW` 为独立新路径前缀可留截图。
 - `--executor` 包含[候选恢复与旧备份合并](./Checks/CallRecoveryChecks.cs)，`--models` 使用内存 HTTP 处理器复核在线账本与模拟账本隔离。两项均不请求真实服务。
 - 前端源码改动后重新构建前端，再运行 dotnet build。Checks 使用独立临时库和 [模拟剧本](./Checks/sample.json)。桌面冒烟测试会在系统临时目录生成独立资料，打开真实窗口，验证界面、备份、托盘与宿主重建后自动退出。
-- 本版 Debug 默认目录为 `%LOCALAPPDATA%\DreamFlow.Dev`，Release 为 `%LOCALAPPDATA%\DreamFlow`。启动前可点源 `. ./example.ps1` 或显式指定程序目录外的 `DREAMFLOW_DATA` 绝对路径。请使用有效路径或移除该环境变量，避免设置为空字符串。
-- 运行 `./package.ps1` 生成 Windows x64 自包含便携包，压缩前自动冒烟。同名 ZIP 已存在时停止，请使用全新构建副本。alpha.5 正式包直接运行 `DreamFlow.exe`，不附带预览启动脚本。
-- alpha.3 和本次正式版均在另一源码目录用本机缓存核对锁文件。离线时可用 `npm.cmd --prefix Web ci --offline --no-audit --no-fund`、`dotnet restore --locked-mode -p:NuGetAudit=false -m:1` 和 `dotnet build --no-restore -p:UseSharedCompilation=false -m:1`。缓存必须完整。离线参数关闭该次 NuGet 审计。自包含包可直接运行 `.\DreamFlow.exe --smoke`，使用独立临时目录。
+- Debug 默认目录为 `%LOCALAPPDATA%\DreamFlow.Dev`，Release 为 `%LOCALAPPDATA%\DreamFlow`。点源 `. ./example.ps1` 可在未设置 `DREAMFLOW_DATA` 时改用独立示例目录。显式指定时应使用程序目录外的绝对路径。
+- 运行 `./package.ps1` 生成 Windows x64 自包含便携包，压缩前自动冒烟。同名 ZIP 已存在时停止，请使用全新构建副本。正式包只通过 `DreamFlow.exe` 启动，不包含内部预览脚本。
+- 本次正式版在独立源码目录用本机缓存核对锁文件。离线时可用 `npm.cmd --prefix Web ci --offline --no-audit --no-fund`、`dotnet restore --locked-mode -p:NuGetAudit=false -m:1` 和 `dotnet build --no-restore -p:UseSharedCompilation=false -m:1`。缓存必须完整。离线参数关闭该次 NuGet 审计。自包含包可直接运行 `.\DreamFlow.exe --smoke`，使用独立临时目录。
 - 125% 实测时先将 Windows 测试屏设为 125%，在该屏启动新的测试进程。PowerShell 中可用 `dotnet run --project Desktop --no-build -e DREAMFLOW_SMOKE_DPI=120 -- --smoke`。每次宿主启动均须输出 `DPI host=120 web=1.25`，不匹配时测试失败。常规回归不设置该变量和截图前缀。

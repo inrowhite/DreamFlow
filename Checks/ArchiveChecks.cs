@@ -72,7 +72,7 @@ static partial class ArchiveChecks
             if(old.Database.GetAppliedMigrations().Count()!=20 || !old.Worlds.Single(w=>w.Id==world).Archived)
                 throw new Exception("invalid old backup");
         }
-        check(backups.Length==4 && migrated.Database.GetAppliedMigrations().Count()==21 &&
+        check(backups.Length==4 && migrated.Database.GetAppliedMigrations().Count()==22 &&
             migrated.Worlds.Single(w=>w.Id==world).Archived && !migrated.Set<ArchiveOperation>().Any() &&
             !migrated.ModelCalls.Any(),"A28 retry and reopen preserve old archived world, four verified backups, no fabricated approvals");
         Apply(new Archives(p),"world",world,"restore");

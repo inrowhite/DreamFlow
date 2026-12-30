@@ -12,6 +12,27 @@ public sealed class BackupSpaceException : IOException
 // 标记只记录本次操作的随机标识，不接受外部路径。启动时已持有资料库独占锁。
 internal sealed class Staging : IDisposable
 {
+    // 只检查资料库内部受管路径。首次创建时目录、数据库或 SQLite 侧文件可能还不存在。
+    // 必须在清理残留、检查旧库和新建数据库之前完成，不能等到开始复制才拒绝联接。
+    internal static void CheckProfile(Profile profile)
+    {
+        static void Check(string path)
+        {
+            try
+            {
+                if (Linked(path)) throw new IOException("资料库内部不支持链接，请检查资料目录。");
+            }
+            catch (FileNotFoundException) { }
+            catch (DirectoryNotFoundException) { }
+        }
+
+        foreach (var dir in new[] { "Database", "Resources", "Backups", "Temp", "Logs" })
+            Check(Path.Combine(profile.Root, dir));
+        Check(Path.Combine(profile.Root, "Resources", "Images"));
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+            Check(profile.Database + suffix);
+    }
+
     readonly string marker;
     public string Partial { get; }
     public string Candidate { get; }
