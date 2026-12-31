@@ -17,6 +17,7 @@ public record ChatStop(Guid ConversationId,Guid TurnId);
 
 public sealed partial class PrivateChat
 {
+    readonly System.Collections.Concurrent.ConcurrentDictionary<Guid,byte> pacing=new();
     internal Action<string,Guid>? Checkpoint { get; init; }
     // 专项验证可在同一事务写入合成事件及日程。生产私聊没有日程调度。
     internal Func<Store,ChatTurn,bool>? CheckEffects { get; init; }
@@ -95,7 +96,7 @@ public sealed partial class PrivateChat
             Plan(db,turn,ledger,plan.Quote.Request.Id,plan.Request.Stream).Digest!=plan.Digest) throw Changed();
     }
 
-    static ChatMessage Append(Store db,ChatThread room,Guid id,string text,Guid? result,string mode)
+    static ChatMessage Append(Store db,ChatThread room,Guid id,string text,Guid? result,string mode,long? story=null)
     {
         var mine=result==null;
         var sender=db.Instances.Find(mine?room.UserId:room.ActorId)!;
@@ -103,7 +104,7 @@ public sealed partial class PrivateChat
         var scope=db.ConversationScopes.Find(room.Id)!;
         var next=scope.LastSequence+1;
         db.Entry(scope).Property(s=>s.LastSequence).CurrentValue=next;
-        var message=new ChatMessage(id,room.Id,next,sender.Id,DateTimeOffset.UtcNow,result,Mode:mode);
+        var message=new ChatMessage(id,room.Id,next,sender.Id,DateTimeOffset.UtcNow,result,StoryTime:story,Mode:mode);
         db.ChatMessages.Add(message);
         db.ChatVersions.Add(new(id,1,text,mine?Myself(db,sender):room.Label,sender.CardRevisionId,
             appearance?.Id,appearance?.Avatar??appearance?.Portrait));
@@ -151,6 +152,7 @@ public sealed partial class PrivateChat
         Guid? cancel=null;
         var cancelMode="demo";
         CallPlan? request=null;
+        var delay=TimeSpan.Zero;
         var receipt=Writes.Run(profile,db=>{
             var digest=CallPlan.Hash(command);
             if(Replay(db,command.OperationId,digest) is Guid prior) return new ChatReceipt(prior);
@@ -175,7 +177,8 @@ public sealed partial class PrivateChat
                 if(input.Revision!=command.Revision || old==null || Regeneration(db,old)!=null || old.Mode!=mode || old.Id!=previous || old.MessageId!=command.MessageId ||
                     old.State is not ("failed" or "stopped" or "stale") || command.Text!="" ||
                     old.TaskId is Guid job && CallStore.NeedsReview(db,job) ||
-                    db.ChatMessages.Find(old.MessageId)!.Disabled || old.History!=room.History) throw Changed();
+                    db.ChatMessages.Find(old.MessageId)!.Disabled || old.History!=room.History ||
+                    db.ConversationScopes.Find(room.Id)!.LastSequence!=old.Sequence) throw Changed();
                 attempt=old.Attempt+1;
             }
             else
@@ -229,6 +232,7 @@ public sealed partial class PrivateChat
             }
             request=prepared?.Plan??Plan(db,turn,engine.Ledger,quote.Request.Id,Stream);
             if(request.Quote!=quote) throw Changed();
+            if(command.Rewrite==null)delay=LifeService.Pace(db,room.BranchId,room.Id,room.ActorId);
             return new ChatReceipt(turn.Id);
         });
         if(request==null) return receipt;
@@ -241,9 +245,12 @@ public sealed partial class PrivateChat
             Executor(mode).Submit(request,mode=="online" || request.Quote.NeedsConfirmation,
                 text=>!string.IsNullOrWhiteSpace(text) && text.Length<=8000,
                 evt=>{
+                    // 混合回复只显示等待状态，不让流式片段先于候选送达。停止后仍可查看已保存的草稿。
+                    if(delay>TimeSpan.Zero && evt.Stage=="sent")pacing[request.OperationId]=0;
+                    if(evt.Stage=="interrupted")pacing.TryRemove(request.OperationId,out _);
                     Checkpoint?.Invoke(evt.Stage,request.OperationId);
-                    if(evt.Stage=="finished") Finish(request.OperationId);
-                },notify);
+                },notify,
+                (evt,stop)=>Deliver(request.OperationId,evt,delay,stop));
         }
         catch(Exception error) when(error is CatalogError or DbUpdateException or SqliteException or IOException or UnauthorizedAccessException)
         {
@@ -253,6 +260,23 @@ public sealed partial class PrivateChat
             if(error is not CatalogError)throw;
         }
         return receipt;
+    }
+
+    async Task Deliver(Guid turn,CallEvent evt,TimeSpan delay,CancellationToken stop)
+    {
+        try
+        {
+            Checkpoint?.Invoke(evt.Stage,turn);
+            if(delay>TimeSpan.Zero && evt.ResultState=="candidate")
+            {
+                Checkpoint?.Invoke("pacing-chat",turn);
+                try {await Task.Delay(delay,stop);}
+                catch(OperationCanceledException) when(stop.IsCancellationRequested){ }
+            }
+            // 插话、停止、接管、归档和撤权都会改变下方短事务内的资格。等待期间不持有数据库连接。
+            Finish(turn);
+        }
+        finally {pacing.TryRemove(turn,out _);}
     }
 
     void Signal()
@@ -360,13 +384,16 @@ public sealed partial class PrivateChat
         ChatProgress Review()=>new(turn.Id,turn.MessageId,"stale","","该轮记录异常，请核对流水。已保留用户消息。",null,false,turn.Mode);
         if(turn.TaskId is Guid key && CallStore.NeedsReview(db,key))return Review();
         var rewrite=Regeneration(db,turn);
-        bool visible=turn.History==room.History && Fresh(db,room,turn)
+        bool latest=db.ConversationScopes.Find(room.Id)!.LastSequence==(rewrite?.Last??turn.Sequence);
+        bool visible=latest && turn.History==room.History && Fresh(db,room,turn)
             && db.ChatMessages.Find(turn.MessageId) is {Disabled:false};
         var call=turn.TaskId is Guid task?db.ModelCalls.Find(task):null;
         var charge=call==null?null:db.Charges(turn.Mode=="online").Find(call.ChargeId);
         var state=visible?turn.State:"stale";
         if(call!=null && Executor(turn.Mode).InterruptedCall(call))
             return new(turn.Id,turn.MessageId,state,"",ModelCallExecutor.Interrupted,charge?.State,false,turn.Mode);
+        if(visible && state=="waiting" && pacing.ContainsKey(turn.Id))
+            return new(turn.Id,turn.MessageId,state,"","对方正在准备回复…",charge?.State,false,turn.Mode);
         var text="";
         if(visible && state!="stale" && call!=null)
         {
@@ -392,6 +419,6 @@ public sealed partial class PrivateChat
             "failed"=>"未收到完整回复，已保存你的消息。",
             _=>turn.Mode=="online"?"正在生成在线回复…":"正在生成模拟回复…"
         };
-        return new(turn.Id,turn.MessageId,state,text,notice,charge?.State,rewrite==null && turn.History==room.History,turn.Mode,rewrite?.MessageId);
+        return new(turn.Id,turn.MessageId,state,text,notice,charge?.State,latest && rewrite==null && turn.History==room.History,turn.Mode,rewrite?.MessageId);
     }
 }

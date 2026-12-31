@@ -2,6 +2,7 @@ namespace DreamFlow.Core;
 
 public record Profile(string Root)
 {
+    internal TimeProvider ClockTime { get; init; } = TimeProvider.System;
     public string Database => Path.Combine(Root, "Database", "dreamflow.db");
 
     public static Profile Current

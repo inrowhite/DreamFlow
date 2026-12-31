@@ -63,6 +63,70 @@ public static class Backup
         if (ids.Count == 0 || !store.Database.GetMigrations().Take(ids.Count).SequenceEqual(ids))
             throw new InvalidDataException("数据库版本不兼容");
         if (ids.Contains("20261223000008_OwnershipIntegrity")) AuditOwners(connection);
+        if (ids.Contains(ClockSchema.Id))
+        {
+            command.CommandText="""
+                SELECT count(*) FROM ClockTargets t
+                LEFT JOIN BranchClocks c ON c.Id=t.BranchId LEFT JOIN Worlds w ON w.Id=c.WorldId
+                WHERE t.Id=1 AND (t.BranchId IS NULL OR (c.Purpose='life' AND w.Archived=0))
+                """;
+            if ((long)command.ExecuteScalar()! != 1) throw new InvalidDataException("后台时钟归属异常。");
+        }
+        if(ids.Contains(LifeSchema.Id))
+        {
+            command.CommandText="""
+                SELECT 1 FROM LifeJobs j LEFT JOIN ModelCalls m ON j.TaskId=m.Id
+                  WHERE (j.TaskId IS NOT NULL AND (m.Id IS NULL OR m.OperationId<>j.Id OR m.Digest<>j.Proof))
+                  OR (j.ActorId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM Instances WHERE Id=j.ActorId AND BranchId=j.BranchId))
+                  OR (j.RoomId IS NOT NULL AND NOT EXISTS(SELECT 1 FROM ConversationScopes WHERE Id=j.RoomId AND BranchId=j.BranchId))
+                  LIMIT 1
+                """;
+            if(command.ExecuteScalar()!=null)throw new InvalidDataException("生活任务归属异常。");
+        }
+        if(ids.Contains(LifeDeliverySchema.Id))
+        {
+            command.CommandText="""
+                SELECT 1 FROM LifeDeliveries d JOIN LifeJobs j ON j.Id=d.OperationId
+                  WHERE j.TaskId IS NOT d.TaskId OR j.RoomId IS NOT d.RoomId OR j.ActorId IS NOT d.ActorId OR j.BranchId<>d.BranchId
+                  OR NOT EXISTS (SELECT 1 FROM ModelCalls m WHERE m.Id=d.TaskId AND m.ResultId=d.ResultId)
+                  OR (d."Group"=0 AND NOT EXISTS(SELECT 1 FROM ChatMessages m WHERE m.Id=d.Id AND m.ConversationId=d.RoomId
+                        AND m.Sequence=d.Sequence AND m.SenderId=d.ActorId AND m.ResultId=d.ResultId))
+                  OR (d."Group"=1 AND NOT EXISTS(SELECT 1 FROM GroupPosts m WHERE m.Id=d.Id AND m.ConversationId=d.RoomId
+                        AND m.Sequence=d.Sequence AND m.SenderId=d.ActorId AND m.OperationId=d.GroupOperationId))
+                  LIMIT 1
+                """;
+            if(command.ExecuteScalar()!=null)throw new InvalidDataException("生活消息与送达凭据不匹配。");
+        }
+        if(ids.Contains(SocialSchema.Id))
+        {
+            command.CommandText="""
+                SELECT 1 FROM LifeTopics t JOIN LifeJobs j ON j.Id=t.Id
+                WHERE j.RoomId IS NOT t.RoomId OR j.ActorId IS NOT t.ActorId OR j.BranchId<>t.BranchId
+                   OR t.Kind<>'legacy' AND j.Source<>t.Topic
+                   OR t.Silent=0 AND NOT EXISTS(SELECT 1 FROM LifeDeliveries d WHERE d.OperationId=t.Id)
+                UNION ALL SELECT 1 FROM LifeDeliveries d LEFT JOIN LifeTopics t ON t.Id=d.OperationId
+                  WHERE t.Id IS NULL OR t.Silent<>0 OR t.Kind<>'legacy' AND NOT EXISTS(
+                    SELECT 1 FROM LifeLines l WHERE l.Id=d.Id AND l.BranchId=d.BranchId AND l.RoomId=d.RoomId)
+                LIMIT 1
+                """;
+            if(command.ExecuteScalar()!=null)throw new InvalidDataException("生活话题与送达记录不匹配。");
+        }
+        if(ids.Contains(LifeRunSchema.Id))
+        {
+            command.CommandText="""
+                SELECT 1 FROM LifeRuns r JOIN LifeJobs j ON j.Id=r.Id
+                WHERE j.Kind<>'speak' OR r.LegacyEvent IS NOT NULL AND (
+                  j.Source<>r.LegacyEvent OR NOT EXISTS(SELECT 1 FROM LifeOccurrences e
+                    JOIN LifeExperiences k ON k.EventId=e.Id AND k.BranchId=e.BranchId
+                    WHERE e.Id=r.LegacyEvent AND e.BranchId=j.BranchId AND e.State='occurred'
+                      AND e.Public=1 AND k.ActorId=j.ActorId AND k.ToldBy IS NULL AND k.Learned IS NOT NULL))
+                  OR r.MaxLines>0 AND EXISTS(SELECT 1 FROM LifeDeliveries d WHERE d.OperationId=j.Id AND d.Ordinal>r.MaxLines)
+                UNION ALL SELECT 1 FROM LifeBatches b JOIN LifeJobs j ON j.Id=b.Id
+                  WHERE j.Background<>1 OR j.Kind NOT IN ('opportunity','note')
+                LIMIT 1
+                """;
+            if(command.ExecuteScalar()!=null)throw new InvalidDataException("生活轮次与来源不匹配。");
+        }
         return ids.ToArray();
     }
 

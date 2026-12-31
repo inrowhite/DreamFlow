@@ -91,8 +91,13 @@ public sealed partial class GroupChat
         string? problem=active==null?"消息已停用。":null;
         if(active!=null && post.SenderId!=a.Room.UserId)
         {
-            try {trigger=RewriteInput(db,a,new(message,active.Number,a.Version.Number+a.Edits,a.Last)).Id;}
-            catch(CatalogError error){problem=error.Message;}
+            if(LifeChat.Available(db) && db.Set<LifeDelivery>().Find(message) is {Group:true})
+                problem="主动发言没有原提问，不能重新生成。";
+            else
+            {
+                try {trigger=RewriteInput(db,a,new(message,active.Number,a.Version.Number+a.Edits,a.Last)).Id;}
+                catch(CatalogError error){problem=error.Message;}
+            }
         }
         return new ChatRecord(trigger,editions,problem);
     });

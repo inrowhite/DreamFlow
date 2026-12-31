@@ -17,4 +17,4 @@ DreamFlow 自有代码使用 GPL 第 3 版。第三方组件保留各自的许�
 
 The Microsoft Edge WebView2 Runtime is installed separately. It is not included in this archive. The package includes the SDK assemblies and loader. See [Microsoft's runtime distribution guide](https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution).
 
-WebView2 运行时需在系统中单独安装。程序包仅包含相应 SDK 程序集及加载器。项目根目录的 `LICENSE` 是 DreamFlow 的许可正文。v0.1.0 对应源码及构建说明见 [GitHub 上的 v0.1.0](https://github.com/inrowhite/DreamFlow/tree/v0.1.0)。
+WebView2 运行时需在系统中单独安装。程序包仅包含相应 SDK 程序集及加载器。项目根目录的 `LICENSE` 是 DreamFlow 的许可正文。v0.2.0 对应源码及构建说明见 [GitHub 上的 v0.2.0](https://github.com/inrowhite/DreamFlow/tree/v0.2.0)。

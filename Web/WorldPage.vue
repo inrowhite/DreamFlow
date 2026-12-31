@@ -3,15 +3,16 @@ import { computed, nextTick, ref, watch } from 'vue'
 import CreationStudio from './CreationStudio.vue'
 import ExampleDialog from './ExampleDialog.vue'
 import ArchiveDialog from './ArchiveDialog.vue'
-import { Sparkles, Archive, ArrowLeft, Check, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, Trash2, X } from '@lucide/vue'
+import { Sparkles, Archive, ArrowLeft, Check, Clock3, Copy, Globe, Network, Pencil, Plus, RotateCcw, Search, Star, Trash2, X } from '@lucide/vue'
 import ImageField from './ImageField.vue'
 import { api, connected } from './service'
 import { legacy, type World, type Branch } from './context'
 import type { initial, WorldDraft } from './layout'
 
 const props=defineProps<{worlds:World[];current?:World;ui:ReturnType<typeof initial>;
+  background?:{id:string;worldId:string;mode:string;offline:string};clockStatus:string;
   loading:boolean;error:string;refresh:()=>Promise<void>;prepareArchive:()=>Promise<boolean>}>()
-const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[];chat:[id:string]}>()
+const emit=defineEmits<{open:[id:string|number,branch?:string];launch:[id:number];beginPerson:[];chat:[id:string];clock:[id:string];life:[id:string]}>()
 const occupants=ref<Record<string,{name:string;environment:string|null;shared:string[]}[]>>({})
 watch(()=>props.current,async world=>{
   occupants.value={}
@@ -230,13 +231,16 @@ function kind(w:World) {
           <div class="world-tools"><h2>分支</h2>
             <button v-if="!current.archived" data-new-branch @click="start('branch',current)"><Plus/>添加分支</button>
           </div>
-          <small v-if="current.branches.length">切换浏览不会启动生活模拟。复制分支会保留独立进度。</small>
+          <small v-if="current.branches.length">浏览、设为默认或复制分支都不会切换后台。</small>
           <p v-if="!current.branches.length">尚无分支。可以先完善设定，之后按需添加{{ current.isSpace?'生活分支':'创作或生活分支' }}。</p>
           <div v-for="b in current.branches" :key="b.id" class="branch-item" :class="{browsing:currentBranch?.id===b.id}">
             <button class="branch-title" data-branch @click="emit('open',current.id,b.id)">
               <Check v-if="currentBranch?.id===b.id"/>{{ b.name }}
             </button>
             <p>{{ b.purpose==='life'?'生活':'创作 · 冻结' }}{{ b.isDefault?' · 默认':'' }}{{ b.sourceBranchId?' · 独立副本':'' }}{{ currentBranch?.id===b.id?' · 浏览中':'' }}</p>
+            <p v-if="!current.archived && background?.id===b.id" class="branch-clock">
+              {{clockStatus}} · {{background.mode==='real'?'现实时间':'冻结模式'}} · 离线{{background.offline==='freeze'?'冻结':'推进'}}
+            </p>
             <template v-if="current.isSpace">
               <div v-for="env in b.environments" :key="env.id">
                 <p>环境 · {{ env.source.name }}（第 {{ env.source.number }} 版）</p>
@@ -249,6 +253,10 @@ function kind(w:World) {
               </p>
             </template>
             <div class="world-row" v-if="!current.archived">
+              <button v-if="b.purpose==='life'" :data-clock-branch="b.id" aria-haspopup="dialog" @click="emit('clock',b.id)">
+                <Clock3/>{{background?.id===b.id?'管理后台时钟':'设置时钟'}}
+              </button>
+              <button v-if="b.purpose==='life'" :data-life-branch="b.id" aria-haspopup="dialog" @click="emit('life',b.id)">分支生活</button>
               <button v-if="!b.isDefault" data-default-branch @click="start('default',current,b)">设为默认</button>
               <button data-clone-branch @click="start('clone',current,b)">复制分支</button>
             </div>
@@ -274,6 +282,7 @@ function kind(w:World) {
         <button class="world-card" v-for="w in visible" :key="w.id" :style="hue(w)" :class="{space:w.isSpace}"
           :title="w.settings.name" @click="emit('open',w.id)">
           <span class="world-badge"><Network v-if="w.isSpace"/><Star v-else-if="w.isMain"/><Globe v-else/>{{ kind(w) }}</span>
+          <span v-if="!w.archived && background?.worldId===w.id" class="world-badge clock-badge"><Clock3/>{{clockStatus}}</span>
           <img v-if="w.cover" loading="lazy" class="cover-art" :src="'/api/images/'+w.cover+'?small=true'" alt="世界封面"/>
           <span class="world-name">{{ w.settings.name }}</span>
           <span>{{ w.branches.length }} 条分支{{ w.archived?' · 已归档':'' }}</span>

@@ -111,6 +111,7 @@ public sealed partial class PrivateChat
 
     public bool Revoke(Guid id)=>Writes.Run(profile,db=>{
         Room(db,id);
+        LifeChat.Invalidate(db,id);
         Workspace.Write(db,AccessKey(id),"null");
         return true;
     });
@@ -163,7 +164,9 @@ public sealed partial class PrivateChat
 
     static (ChatHistoryLine[] Lines,int Total) HistoryFor(Store db,ChatThread room,ChatAccess access,long before,int capacity,ChatEstimate estimate)
     {
-        var prior=db.ChatMessages.AsNoTracking().Where(m=>m.ConversationId==room.Id && m.Sequence<before && m.Mode=="online");
+        // 生活发言没有用户发起的对话许可，不可借用同一会话的历史授权。
+        var prior=db.ChatMessages.AsNoTracking().Where(m=>m.ConversationId==room.Id && m.Sequence<before &&
+            m.Mode=="online" && m.StoryTime==null);
         var total=prior.Count();
         if(total==0 || capacity<=0)return ([],total);
         var rows=from m in prior

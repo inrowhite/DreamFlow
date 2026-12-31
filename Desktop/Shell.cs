@@ -3,10 +3,11 @@ using Microsoft.Web.WebView2.Core;
 using System.Diagnostics;
 using DreamFlow.Core;
 using System.Text.Json;
+using System.Runtime.InteropServices;
 
 namespace DreamFlow;
 
-sealed class Shell : Form
+sealed partial class Shell : Form
 {
     readonly NotifyIcon tray;
     readonly Icon appIcon = new(typeof(Shell), "DreamFlow.ico");
@@ -19,10 +20,15 @@ sealed class Shell : Form
     public bool Ready;
     bool exiting, changing, maximized;
     bool closePending, quitting, restoring;
-    readonly bool smoke;
+    readonly bool interactive;
+#if !PORTABLE
+    bool smoke => !interactive;
+#endif
 
     readonly Profile profile;
     DraftJournal journal,creationJournal;
+    EditRecovery edits;
+    public void ReceiveEdit(string json)=>edits.Receive(json);
     readonly Dictionary<Guid,DraftJournal> chatJournals=new();
     public void ReceiveChat(string data)
     {
@@ -40,7 +46,8 @@ sealed class Shell : Form
     bool FlushJournals(int milliseconds)
     {
         var clock=Stopwatch.StartNew();
-        bool notes=journal.Flush(TimeSpan.FromMilliseconds(milliseconds));
+        bool notes=edits.Flush(TimeSpan.FromMilliseconds(milliseconds));
+        notes&=journal.Flush(TimeSpan.FromMilliseconds(Math.Max(0,milliseconds-clock.ElapsedMilliseconds)));
         // 写入器独立运行，退出时共用原来的等待上限。
         foreach(var writer in chatJournals.Values)
             notes&=writer.Flush(TimeSpan.FromMilliseconds(Math.Max(0,milliseconds-clock.ElapsedMilliseconds)));
@@ -62,10 +69,18 @@ sealed class Shell : Form
         catch (JsonException) { return null; }
     }
 
-    public Shell(bool smoke, Profile profile)
+#if PORTABLE
+    public Shell(Profile profile, LocalServer server)
     {
-        this.smoke = smoke;
+        interactive = true;
+#else
+    public Shell(bool smoke, Profile profile, LocalServer server)
+    {
+        interactive = !smoke;
+#endif
         this.profile = profile;
+        this.server = server;
+        edits = new(profile);
         journal = new(profile);
         creationJournal = new(profile,creation:true);
         Text = "DreamFlow";
@@ -74,8 +89,10 @@ sealed class Shell : Form
         MinimumSize = new(720, 480);
         StartPosition = FormStartPosition.CenterScreen;
         using var db = new Store(profile.Database);
+#if !PORTABLE
         if (smoke && (ParsePlacement("{") != null || ParsePlacement("""{"Width":-1,"Height":900}""") != null))
             throw new InvalidOperationException();
+#endif
         if (ParsePlacement(db.Settings.Find("window")?.Value) is { } p)
         {
             var area = Screen.AllScreens.Select(s => s.WorkingArea)
@@ -90,7 +107,15 @@ sealed class Shell : Form
         }
         Controls.Add(Web);
         menu.Items.Add("打开 DreamFlow", null, async (_, _) => await RestoreWindow());
-        menu.Items.Add("后台模拟未开放").Enabled = false;
+        menu.Items.Add(clockAction);
+        menu.Items.Add(automationStatus);
+        menu.Items.Add(automationAction);
+        menu.Items.Add(automationRevoke);
+        menu.Opening += (_, _) => {PrepareClockAction();PrepareAutomationActions();};
+        clockAction.Click += (_, _) => ApplyClockAction();
+        automationStatus.Click += (_, _) => ShowAutomationStatus();
+        automationAction.Click += (_, _) => ApplyAutomationAction(false);
+        automationRevoke.Click += (_, _) => ApplyAutomationAction(true);
         menu.Items.Add("今日用量", null, async (_, _) =>
         {
             await RestoreWindow();
@@ -104,21 +129,23 @@ sealed class Shell : Form
         FormClosing += (_, e) =>
         {
             if (exiting) return;
-            if (e.CloseReason != CloseReason.UserClosing)
+            if (e.CloseReason == CloseReason.WindowsShutDown)
             {
                 exiting = true;
+                PersistClockOnExit();
                 // 系统结束会话时不能同步等待 WebView UI 回调，只等待独立的本机写入。
-                if (!FlushJournals(1200) && !smoke)
+                if (!FlushJournals(1200) && interactive)
                     tray.ShowBalloonTip(1000, Text, "最新输入可能未保存。", ToolTipIcon.Warning);
                 return;
             }
             e.Cancel = true;
             if (closePending || changing) return;
             closePending = true;
+            bool quit=e.CloseReason!=CloseReason.UserClosing;
             BeginInvoke(async () =>
             {
                 closePending = false;
-                await LeaveWindow(false);
+                await LeaveWindow(quit);
             });
         };
         Resize += async (_, _) =>
@@ -128,33 +155,82 @@ sealed class Shell : Form
         };
     }
 
+    // 托盘图标被收起时，仍可从标题栏右键或 Alt+空格打开系统菜单并完全退出。
+    const int QuitMenuId = 0x1D70;
+    [DllImport("user32.dll")]
+    static extern nint GetSystemMenu(nint window, bool revert);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern bool AppendMenu(nint menu, uint flags, nuint item, string? text);
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        var systemMenu = GetSystemMenu(Handle, false);
+        if (systemMenu == 0) return;
+        AppendMenu(systemMenu, 0x0800, 0, null);
+        AppendMenu(systemMenu, 0, QuitMenuId, "完全退出 DreamFlow");
+    }
+
     public void Stop()
     {
+        if (!exiting) PersistClockOnExit();
         exiting = true;
         Close();
     }
 
+    DialogResult AskEditExit()
+    {
+#if !PORTABLE
+        if (smoke) return exitDecision?.Invoke() ?? throw new InvalidOperationException("unexpected dirty exit");
+#endif
+        return MessageBox.Show(this,
+            "时钟或分支生活中还有未保存的输入。\n\n是　保留本机加密副本并退出。重开后在同一分支和身份下核对、复制。\n否　放弃这次输入并退出。\n取消　继续编辑。\n\n保留副本不会提交设置、执行活动或批准请求。",
+            "退出 DreamFlow", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button3);
+    }
+
+    void ShowForExit()
+    {
+        Web.Visible=true;
+        Show();
+        if (WindowState==FormWindowState.Minimized) WindowState=FormWindowState.Normal;
+        Activate();
+    }
+
     async Task LeaveWindow(bool quit)
     {
-        if (changing) return;
+        if (changing || exiting || IsDisposed) return;
         changing = true;
         quitting = quit;
         try
         {
+            bool draft=false;
             if (Ready)
             {
                 Web.CoreWebView2.Resume();
+                if(quit)Web.Enabled=false;
                 await Web.ExecuteScriptAsync("window.saveWorkspace()").WaitAsync(TimeSpan.FromSeconds(2));
                 bool saved = false;
                 using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
                 for (int i = 0; i < 100; i++)
                 {
                     string status = await Web.ExecuteScriptAsync("window.saveResult").WaitAsync(limit.Token);
-                    if (status == "\"ok\"") { saved = true; break; }
+                    if (status is "\"ok\"" or "\"draft\"") { saved=true; draft=status=="\"draft\""; break; }
                     if (status == "\"error\"") break;
                     await Task.Delay(50);
                 }
                 if (!saved) throw new IOException();
+                var current=await Web.ExecuteScriptAsync("window.editState ?? null").WaitAsync(limit.Token);
+                if(current!="null")edits.Receive(current);
+                if(draft && !edits.Dirty)throw new IOException("请重新核对最新输入。");
+            }
+            long sequence=edits.Sequence;
+            bool discard=false;
+            if(quit && edits.Dirty)
+            {
+                ShowForExit();
+                var answer=AskEditExit();
+                if(answer==DialogResult.Cancel)return;
+                discard=answer==DialogResult.No;
             }
             var rect = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
             Writes.Run(profile, db =>
@@ -164,23 +240,42 @@ sealed class Shell : Form
                 return true;
             });
             if(!FlushJournals(1000))throw new IOException("恢复副本尚未写入。");
-            if (quit) { Stop(); return; }
+            if (quit)
+            {
+                if(sequence!=edits.Sequence)throw new IOException("输入已改变，请重新确认。");
+                if(discard)edits.Discard(sequence);
+                server.StopClock();
+                exiting = true;
+                Close();
+                return;
+            }
             Web.Visible = false;
             Hide();
             await Task.Yield();
-            if (!smoke) tray.ShowBalloonTip(2000, Text, "仍在托盘运行。双击图标可打开，右键可完全退出。", ToolTipIcon.Info);
+            if (interactive) tray.ShowBalloonTip(2000, Text, "仍在托盘运行。双击图标可打开，右键可完全退出。", ToolTipIcon.Info);
             if (Ready) await Web.CoreWebView2.TrySuspendAsync();
         }
         catch (Exception)
         {
-            if (smoke) throw;
-            Web.Visible = true;
-            Show();
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
-            if (MessageBox.Show(this, "保存或挂起失败，输入可能尚未保存。仍要完全退出吗？", Text,
+            ShowForExit();
+#if !PORTABLE
+            if(smoke && exitFailure!=null){exitFailure();return;}
+#endif
+            if (!interactive) throw;
+            if(edits.Dirty)
+            {
+                MessageBox.Show(this,"未能完成保存或核对恢复副本，已取消关闭。请保留输入，检查资料目录、文件占用和磁盘空间后重试。",
+                    Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+                return;
+            }
+            if (MessageBox.Show(this, "保存或挂起失败，最新输入或时钟进度可能尚未保存。仍要完全退出吗？", Text,
                 MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes) Stop();
         }
-        finally { changing = quitting = false; }
+        finally
+        {
+            changing = quitting = false;
+            if(quit && !exiting && !Web.IsDisposed)Web.Enabled=true;
+        }
     }
 
     public async Task RecoverBrowser()
@@ -192,12 +287,13 @@ sealed class Shell : Form
             // 旧页面可能已经崩溃。宿主持有的最后快照必须先可靠落盘。
             while(!FlushJournals(1000))
             {
-                if(smoke || MessageBox.Show(this,"恢复副本暂时无法写入，已保留当前界面和待保存文字。请检查磁盘空间或文件占用后重试。",
+                if(!interactive || MessageBox.Show(this,"恢复副本暂时无法写入，已保留当前界面和待保存文字。请检查磁盘空间或文件占用后重试。",
                     Text,MessageBoxButtons.RetryCancel,MessageBoxIcon.Warning)!=DialogResult.Retry) return;
             }
             Ready = false;
             if (++replacements > 2) throw new InvalidOperationException();
             chatJournals.Clear();
+            edits = new(profile);
             journal = new(profile);
             creationJournal = new(profile,creation:true);
             var old = Web;
@@ -207,11 +303,11 @@ sealed class Shell : Form
             Controls.Add(Web);
             Show();
             await Attach();
-            if (!smoke) tray.ShowBalloonTip(2500, Text, "界面已重建，请核对最近输入。", ToolTipIcon.Info);
+            if (interactive) tray.ShowBalloonTip(2500, Text, "界面已重建，请核对最近输入。", ToolTipIcon.Info);
         }
         catch
         {
-            if (smoke) throw;
+            if (!interactive) throw;
             if (!IsDisposed)
             {
                 MessageBox.Show("界面无法恢复，请重新打开 DreamFlow 并检查草稿恢复副本。", Text);
@@ -221,7 +317,9 @@ sealed class Shell : Form
         finally { recovering = false; }
     }
 
+#if !PORTABLE
     internal int VisibleActivations {get;private set;}
+#endif
 
     public async Task<ActivationResult> RestoreWindow()
     {
@@ -230,7 +328,9 @@ sealed class Shell : Form
             return ActivationResult.Busy;
         if (Visible && WindowState != FormWindowState.Minimized)
         {
+#if !PORTABLE
             if(smoke)VisibleActivations++;
+#endif
             // 可见时保留尚未提交的表单、选区和输入法状态。
             Activate();
             return ActivationResult.Opened;
@@ -252,6 +352,7 @@ sealed class Shell : Form
         return Ready && Visible && !changing && !closePending ? ActivationResult.Opened : ActivationResult.Busy;
     }
 
+#if !PORTABLE
     async Task Expect(string expression, string name)
     {
         for (int i = 0; i < 60; i++)
@@ -271,7 +372,7 @@ sealed class Shell : Form
     public async Task VerifyGroup(bool restart,LocalServer server)
     {
         await GroupSmoke.Run(this,Expect,profile,restart,server);
-        await LeaveWindow(true);
+        if(!exiting && !IsDisposed)await LeaveWindow(true);
     }
 
     public async Task VerifyChat(bool restart,LocalServer server)
@@ -499,7 +600,11 @@ sealed class Shell : Form
         await RecoverBrowser();
         await Web.ExecuteScriptAsync("document.querySelectorAll('nav button')[5].click()");
         await Web.ExecuteScriptAsync("document.querySelector('[data-agents]').click()");
-        await Expect("document.querySelector('[data-turn]')?.innerText.includes('已结算') && document.querySelector('[data-reply]').innerText.includes('接着上一轮')","recover active stream");
+        // 重建期间可能错过最后一次推送，须等到已连接页面的只读轮询核对正文和账本。
+        await SmokeCheck.Expect(Web,"trial-recovery","recover active stream","""
+            settled:!!document.querySelector('[data-turn]')?.innerText.includes('已结算'),
+            reply:!!document.querySelector('[data-reply]')?.innerText.includes('接着上一轮')
+            """,()=> $"entries={new Billing(profile).Capture().Entries.Length-before}",attempts:200);
         // 账本可先于试聊终态更新。等上轮完成且输入可用，再发起下一轮预览。
         await SmokeCheck.Expect(Web,"trial-ready","completed trial ready for next input","""
             completed:document.querySelector('[data-turn] .tag')?.textContent==='已完成',
@@ -827,6 +932,7 @@ sealed class Shell : Form
         Stop();
     }
 
+#endif
     protected override void Dispose(bool disposing)
     {
         if (disposing) { tray.Dispose(); menu.Dispose(); appIcon.Dispose(); }

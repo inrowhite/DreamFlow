@@ -8,6 +8,17 @@ static void Check(bool ok, string name)
     Console.WriteLine($"PASS {name}");
 }
 
+if(args is ["--director-cut",var pointName])
+{
+    await DirectorRecovery.Child(pointName);
+    return;
+}
+if(args is ["--social-child",var socialRoot])
+{
+    await SocialChecks.Child(socialRoot);
+    return;
+}
+
 if(args is ["--long-chat"])
 {
     await ChatQuality.LongChat(Check);
@@ -136,7 +147,7 @@ if (args is ["--archive"] or ["--archive-upgrade"] or ["--delete"] or ["--group-
     return;
 }
 
-if(args is ["--examples"] or ["--model-audit"] or ["--backup-audit"] or
+if(args is ["--automatic"] or ["--director-race"] or ["--director-cold"] or ["--director"] or ["--rounds"] or ["--social"] or ["--life"] or ["--clock"] or ["--examples"] or ["--model-audit"] or ["--backup-audit"] or
     ["--modern-cold"] or ["--legacy-cold"] or ["--recovery-edges"] or ["--recovery-views"])
 {
     await Alpha6(args[0]);
@@ -151,6 +162,25 @@ static async Task Alpha6(string suite)
         Store.Initialize(sample);
         switch(suite)
         {
+            case "--clock": await ClockChecks.Run(sample,Check); break;
+            case "--automatic": await AutomationChecks.Run(sample,Check); break;
+            case "--director": await DirectorChecks.Run(sample,Check); break;
+            case "--director-race": await DirectorChecks.Race(sample,Check); break;
+            case "--director-cold": await DirectorRecovery.Run(sample,Check); break;
+            case "--rounds":
+                await LegacyTopicChecks.Run(sample,Check);
+                await LifeRoundChecks.Run(sample,Check);
+                break;
+            case "--social":
+                await SocialChecks.Run(sample,Check);
+                await PaceChecks.Run(sample,Check);
+                break;
+            case "--life":
+                await LifeChecks.Run(sample,Check);
+                await LifeEventChecks.Run(sample,Check);
+                await LifeChatChecks.Run(sample,Check);
+                await LifeRaceChecks.Run(sample,Check);
+                break;
             case "--modern-cold": await ModernCold.Run(sample,Check); break;
             case "--legacy-cold": await LegacyCold.Run(sample,Check); break;
             case "--recovery-edges": await RecoveryEdges.Run(sample,Check); break;
@@ -264,6 +294,14 @@ try
     await OnlineChatRaces.Run(profile,Check);
     await ChatQuality.Run(Check);
     await Alpha6("--examples");
+    await Alpha6("--clock");
+    await Alpha6("--life");
+    await Alpha6("--social");
+    await Alpha6("--rounds");
+    await Alpha6("--director");
+    await Alpha6("--director-race");
+    await Alpha6("--director-cold");
+    await Alpha6("--automatic");
     await Alpha6("--model-audit");
     await Alpha6("--backup-audit");
     await Alpha6("--modern-cold");

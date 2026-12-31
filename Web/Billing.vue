@@ -20,6 +20,8 @@ function source(r:Entry){
 const url=props.online?'online/billing':'billing'
 function usageLabel(r:Entry){
   const owner=r.details.origin?.owner
+  if(owner?.purpose==='Life')return (props.online?'在线':'模拟')+
+    (owner.agentId==='director'?' · 作息候选':' · 生活发言')+' · 分支 '+(owner.objectId?.slice(0,6)??'')
   if(owner?.purpose==='OnlineGroup' || owner?.purpose==='LocalGroup')
     return (owner.purpose==='OnlineGroup'?'在线':'模拟')+' · 群聊 '+(owner.objectId?.slice(0,6)??'')+
       (owner.objectRevision?' · 轮次 '+owner.objectRevision.slice(0,6):'')
@@ -176,7 +178,7 @@ watch(connected,ok=>{ clear(); if(ok && !changed.value) void run(refresh) })
           <label>每月硬预算<input data-monthly type="number" min="0" max="100000000" step="any" required v-model.number="budget.monthly"></label>
           <label>单次提醒阈值<input data-reminder type="number" min="0" max="100000000" step="any" required v-model.number="budget.reminder"></label>
           <label v-if="online">TP-03 每家累计上限<input data-test-limit type="number" min="0" max="100000000" step="any" required v-model.number="budget.testLimit"></label>
-          <label v-else>每日后台次数上限<input type="number" min="0" max="1000000" required v-model.number="budget.backgroundLimit"></label>
+          <label>每日后台次数上限<input data-background-limit type="number" min="0" max="1000000" required v-model.number="budget.backgroundLimit"></label>
         </div>
         <details>
           <summary>记账币种与手动汇率 · {{budget.currency}} · {{budget.cnyPerUsd??'未设置汇率'}}</summary>
@@ -189,7 +191,7 @@ watch(connected,ok=>{ clear(); if(ok && !changed.value) void run(refresh) })
         </details>
         <p v-if="budgetError" role="alert">{{budgetError}}</p>
         <div class="row">
-          <p v-if="changed" class="risk">预算尚未保存，保存后可重新预览。</p>
+          <p v-if="changed" class="risk">预算尚未保存，保存后可重新预览。{{online?'':'修改模拟预算后需要重新授权自动互动。'}}</p>
           <p v-else>仅超出单次阈值时提醒，确认无法突破硬预算。</p>
           <button class="end primary" data-budget-save :disabled="!changed||!!budgetError">保存预算</button>
         </div>

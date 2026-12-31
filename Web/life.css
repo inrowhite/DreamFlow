@@ -1,0 +1,71 @@
+.life-panel {
+  width:min(1000px,95vw);height:min(780px,93dvh);max-height:95dvh;padding:0;overflow:hidden;
+  color:var(--ink);background:var(--base);border:1px solid var(--edge);border-radius:var(--card-radius);
+  box-shadow:0 20px 64px #0008;overflow-wrap:anywhere;line-height:1.65
+}
+.life-panel[open] {display:flex;flex-direction:column}
+.life-panel :is(.life-bar,.life-tabs,.life-context,.life-end,.life-row,.life-viewer) {display:flex;align-items:center;gap:10px}
+.life-panel :is(.life-bar,.life-context,.life-end,.life-tabs) {padding:12px 24px;flex:none}
+.life-panel :is(.life-end,.life-row) {flex-wrap:wrap}
+.life-panel .life-bar {justify-content:space-between}
+.life-panel .life-tabs {padding-block:0;overflow:auto;border-bottom:1px solid var(--line)}
+.life-panel .life-context {padding-block:10px;color:var(--secondary);font-size:13px;background:var(--canvas);flex-wrap:wrap}
+.life-panel .life-context time {margin-left:auto}
+.life-panel .life-end {border-top:1px solid var(--line);justify-content:flex-end}
+.life-panel .life-end p {flex:1;min-width:180px;margin:0;max-height:16vh;overflow:auto}
+.life-panel .life-name {flex:1;min-width:0;color:var(--secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.life-panel .life-body {flex:1;overflow:auto;min-height:0;padding:18px 26px 28px;user-select:text}
+.life-panel .life-fields {margin:0;border:none;padding:0;min-width:0}
+.life-panel h2 {margin:0;font-size:19px}
+.life-panel h3 {font-size:18px;color:var(--ink);margin:20px 0 10px}
+.life-panel h3:first-child {margin-top:0}
+.life-panel h4 {font-size:15px;margin:0 0 6px}
+.life-panel :is(p,pre) {margin:6px 0 12px;line-height:1.7;white-space:pre-wrap}
+.life-panel pre {font:14px/1.7 var(--ui);color:var(--body)}
+.life-panel .life-hint,.life-panel small {font-size:13px;color:var(--secondary);font-weight:400}
+.life-panel article,.life-panel .life-review {padding:12px 0;border-top:1px solid var(--line);margin-top:14px}
+.life-panel article:first-child,.life-panel .life-pair>article {margin-top:0}
+.life-panel .privileged,.life-panel [role=alert] {color:var(--warn)}
+.life-panel [role=status] {color:var(--good)}
+.life-panel button {min-height:36px;max-width:100%;color:var(--accent);font-weight:500;background:var(--raised)}
+.life-panel button:hover:enabled {background:var(--hover)}
+.life-panel .life-tabs button {border-radius:0;white-space:nowrap;background:none;padding:10px 8px;
+  border-bottom:2px solid transparent;color:var(--secondary)}
+.life-panel button[aria-pressed=true] {color:var(--accent);background:var(--selected);border-bottom-color:var(--accent)}
+.life-panel .primary {color:var(--on-action);background:var(--action);font-weight:600}
+.life-panel .primary:hover:enabled {background:var(--action-hover)}
+.life-panel button:disabled {opacity:.65;cursor:default}
+.life-panel label {display:grid;gap:5px;min-width:0;color:var(--body);align-content:start}
+.life-panel .life-viewer,.life-panel .life-context label,.life-panel .life-check {display:flex;align-items:center;gap:7px}
+.life-panel .life-body label,.life-panel .life-row {margin:8px 0 12px}
+.life-panel .life-row label {margin:0}
+.life-panel .life-check {cursor:pointer}
+.life-panel :is(input,select,textarea) {min-width:0;max-width:100%;padding:8px 10px;min-height:38px;
+  border:1px solid var(--control);background:var(--input);border-radius:var(--radius);margin:0}
+.life-panel input[type=checkbox] {width:17px;height:17px;min-height:0;flex:none}
+.life-panel textarea {resize:vertical;min-height:76px;font-size:15px}
+.life-panel :is(.life-viewer,.life-context) select {max-width:24vw;min-height:32px;padding:5px 7px}
+.life-panel .life-pair {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
+.life-panel .life-pair.readonly {grid-template-columns:minmax(0,1fr)}
+.life-panel .life-pair .life-pair {gap:12px}
+.life-panel details {margin-block:12px;background:var(--canvas);padding:14px;border-radius:var(--radius)}
+.life-rounds {margin-bottom:18px}
+.life-rounds summary {color:var(--accent)}
+.life-rounds [data-life-round] {padding:12px 16px;border-left:3px solid var(--accent);
+  border-radius:var(--radius);margin-bottom:10px;background:var(--raised)}
+.life-rounds [data-life-round] button {background:var(--base)}
+.life-rounds [data-life-round] .life-row {margin-bottom:0}
+@media(max-width:830px){
+  .life-panel .life-pair:not(.life-pair .life-pair) {grid-template-columns:minmax(0,1fr);gap:18px}
+  .life-panel :is(.life-bar,.life-context,.life-end,.life-tabs,.life-body) {padding-inline:16px}
+  .life-panel .life-tabs {gap:6px}
+}
+@media(max-height:580px){
+  .life-panel :is(.life-bar,.life-context,.life-end) {padding-block:6px}
+  .life-panel .life-tabs button {padding-block:6px}
+}
+@media(max-width:550px){
+  .life-panel .life-bar {flex-wrap:wrap}
+  .life-panel .life-name {min-width:45%}
+  .life-panel .life-pair .life-pair {grid-template-columns:minmax(0,1fr)}
+}

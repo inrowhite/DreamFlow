@@ -58,6 +58,7 @@ sealed class WindowsCredentials(Profile profile) : ICredentials
         finally { CryptographicOperations.ZeroMemory(bytes); }
     }
 
+#if !PORTABLE
     public void VerifyIsolation(Guid id, string address, string response)
     {
         var secret = ProtectedData.Unprotect(File.ReadAllBytes(FileName(id)), Entropy(id, address),
@@ -75,12 +76,14 @@ sealed class WindowsCredentials(Profile profile) : ICredentials
         }
         finally { CryptographicOperations.ZeroMemory(secret); }
     }
+#endif
 }
 
 record CredentialResult(string Message, Guid? Id=null, Guid? Revision=null, string[]? Models=null);
 
 static class CredentialDialog
 {
+#if !PORTABLE
     sealed class MockDirectory : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token) =>
@@ -88,11 +91,15 @@ static class CredentialDialog
             { Content=new StringContent("""{"data":[{"id":"demo-a"},{"id":"demo-b"},{"id":"demo-b"}]}""") });
     }
 
-    static async Task<CredentialResult> Fetch(Profile profile, WindowsCredentials vault, Guid id, Guid revision, bool smoke)
+#endif
+    static async Task<CredentialResult> Fetch(Profile profile, WindowsCredentials vault, Guid id, Guid revision, bool interactive)
     {
         try
         {
-            using var client = new HttpClient(smoke ? new MockDirectory() :
+            using var client = new HttpClient(
+#if !PORTABLE
+                !interactive ? new MockDirectory() :
+#endif
                 new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false });
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             var models=await ModelGateway.Discover(profile,id,revision,client,vault.Read,timeout.Token);
@@ -103,8 +110,15 @@ static class CredentialDialog
         catch (Exception) { return new("获取失败，请核对本机凭据和网络。",id,revision); }
     }
 
+#if PORTABLE
+    public static async Task<CredentialResult> Edit(Form owner, Profile profile, string command)
+    {
+        const bool interactive = true;
+#else
     public static async Task<CredentialResult> Edit(Form owner, Profile profile, string command, bool smoke)
     {
+        bool interactive = !smoke;
+#endif
         try
         {
             var parts = command.Split(':');
@@ -121,14 +135,14 @@ static class CredentialDialog
             if (parts[3]=="fetch")
             {
                 if (!supported || !provider.Configured) return new("请先设置内置供应商密钥。");
-                if (!smoke && MessageBox.Show(owner,$"使用本机密钥读取以下地址的模型列表？\n{provider.Spec.Address}/models\n不会发送作品或试聊内容。",
+                if (interactive && MessageBox.Show(owner,$"使用本机密钥读取以下地址的模型列表？\n{provider.Spec.Address}/models\n不会发送作品或试聊内容。",
                     "读取模型列表", MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)
                     return new("已取消。");
-                return await Fetch(profile,vault,id,revision,smoke);
+                return await Fetch(profile,vault,id,revision,interactive);
             }
             if (parts[3] == "clear")
             {
-                if (!smoke && MessageBox.Show(owner, $"移除 {provider.Spec.Name} 的本机凭据？", "移除凭据",
+                if (interactive && MessageBox.Show(owner, $"移除 {provider.Spec.Name} 的本机凭据？", "移除凭据",
                         MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return new("已取消。");
                 catalog.Bind(id, revision, null);
@@ -149,11 +163,13 @@ static class CredentialDialog
             dialog.Controls.AddRange([target, label, input, accept, cancel, discover]);
             dialog.AcceptButton = accept;
             dialog.CancelButton = cancel;
+#if !PORTABLE
             if (smoke) dialog.Shown += (_, _) => dialog.BeginInvoke(() =>
             {
                 input.Text = "mock-" + Guid.NewGuid().ToString("N");
                 (supported ? discover : accept).PerformClick();
             });
+#endif
             var choice=dialog.ShowDialog(owner);
             if (choice is not (DialogResult.OK or DialogResult.Yes)) return new("已取消。");
             var key = vault.Protect(provider.Spec.Address, input.Text);
@@ -174,7 +190,7 @@ static class CredentialDialog
                 ProviderRow? saved;
                 using (var db = new Store(profile.Database)) saved=db.Providers.Find(id);
                 if (saved?.Credential!=key) return new("凭据已更新，请刷新。",id);
-                return await Fetch(profile,vault,id,saved.Revision,smoke);
+                return await Fetch(profile,vault,id,saved.Revision,interactive);
             }
             return new("已保存本机凭据。",id);
         }

@@ -15,7 +15,7 @@ internal static partial class PermanentDelete
     }
 
     static string[] Preferences(string kind,Guid id)=>kind switch {
-        "world"=>[$"chat.world.{id:N}"],
+        "world"=>[$"chat.world.{id:N}",$"life.director.{id:N}"],
         "private"=>[$"chat.display.{id:N}",$"chat.read.{id:N}",$"chat.online.input.{id:N}",
             $"chat.room.{id:N}",$"chat.access.{id:N}"],
         "group"=>[$"group.display.{id:N}",$"group.read.{id:N}",$"group.immersive.{id}",
@@ -56,6 +56,7 @@ internal static partial class PermanentDelete
             switch(kind)
             {
                 case "world":
+                    if(db.HasClocks)db.BranchClocks.Where(c=>c.WorldId==id).ExecuteDelete();
                     // 只允许没有人物和经历的空分支。先删本人空身份和环境，绝不顺带删其他分支。
                     db.Instances.Where(i=>i.WorldId==id && i.CardRevisionId==null).ExecuteDelete();
                     db.LifeEnvironments.Where(e=>db.Branches.Any(b=>b.WorldId==id && b.Id==e.BranchId)).ExecuteDelete();

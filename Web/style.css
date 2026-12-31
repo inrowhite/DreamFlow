@@ -48,6 +48,12 @@ header select { min-width:0; width:auto; max-width:14vw; color:#dedfec; backgrou
 header select:disabled { color:#9ca3b5 }
 footer span { margin-left:auto }
 header button { white-space:nowrap; color:#b8c2d7 }
+header [data-background] {display:grid;grid-template-columns:auto auto;gap:0 7px;min-width:0;max-width:22vw;
+  line-height:1.4;font-size:13px;padding:3px 8px;text-align:left;min-height:36px;justify-content:start}
+[data-background].running {color:var(--good)}
+[data-background] .background-name {color:var(--body);display:flex;gap:4px;min-width:0;grid-column:1/-1}
+.background-name span {min-width:0;overflow:hidden;text-overflow:ellipsis}
+header:has(.background-name) .tabs {max-width:39%}
 footer button { padding:4px 8px; font-size:13px }
 footer svg { height:16px }
 dialog::backdrop { background:#090916aa }
@@ -101,7 +107,8 @@ textarea { flex:1; min-height:0; resize:none; line-height:1.8; font-size:16px; m
   .tabs {max-width:38%;min-width:100px}
   .tabs button:first-child {padding-inline:7px;min-width:0}
   .tabs button span {max-width:96px}
-  .browse button span {display:none}
+  header [data-background] {min-width:112px;max-width:24vw;padding-inline:4px}
+  header:has(.background-name) .tabs {max-width:29%}
   header select {max-width:18vw;font-size:13px}
   header,footer {gap:6px;padding-inline:10px}
   footer,footer button {font-size:12px}
@@ -126,7 +133,7 @@ textarea { flex:1; min-height:0; resize:none; line-height:1.8; font-size:16px; m
   .tabs {max-width:31%}
   .tabs button span {max-width:72px}
   .browse {gap:2px}
-  .browse button {padding:6px}
+  header:has(.background-name) .tabs {max-width:28%}
   header strong {font-size:0;gap:0}
   header select {max-width:23vw}
   .heading button {font-size:13px;padding:6px}

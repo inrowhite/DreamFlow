@@ -6,7 +6,11 @@ namespace DreamFlow.Core;
 // 传输只接收已绑定的协议参数。模拟器额外使用场景、Agent 和估算输入。
 public record CompletionRequest(Target Target, Guid ProviderRevision, string Address, ChatLine[] Messages,
     decimal Temperature, bool Json, bool Stream, bool Thinking, int Output, bool Probe,
-    string AgentId, string Scenario, int Input);
+    string AgentId, string Scenario, int Input)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int MaxLines {get;init;}
+}
 public record Completion(string Text, Meter? Usage, bool Done, bool Incomplete=false, bool Truncated=false, string? ProviderRequestId=null);
 public interface ICompletions
 {
@@ -18,6 +22,7 @@ public sealed class MockCompletions : ICompletions
 {
     static string Reply(CompletionRequest p)
     {
+        if(p.Scenario is "life/schedule" or "life/speak")return LifeService.Sample(p);
         if(p.Scenario=="group")return GroupProtocol.Simulate(p);
         if(p.Scenario.StartsWith("rewrite/",StringComparison.Ordinal))
         {

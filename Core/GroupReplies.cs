@@ -280,7 +280,12 @@ public sealed partial class GroupChat:IDisposable
             }
             foreach(var line in batch)
             {
-                if(line.Item>1)await Task.Delay(Interval,shutdown.Token);
+                var delay=LifeService.GroupPace(profile,item.Query.ConversationId,line.Actor,line.Item>1,Interval);
+                if(delay>TimeSpan.Zero)
+                {
+                    Checkpoint?.Invoke("pacing-"+line.Item,id);
+                    await Task.Delay(delay,shutdown.Token);
+                }
                 shutdown.Token.ThrowIfCancellationRequested();
                 if(!Commit(id,handle,line,result.Task.Receipt!))break;
                 Checkpoint?.Invoke("committed-"+line.Item,id);

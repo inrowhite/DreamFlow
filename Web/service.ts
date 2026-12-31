@@ -10,7 +10,7 @@ export const changes = new HubConnectionBuilder()
   .configureLogging(LogLevel.None).withAutomaticReconnect().build()
 
 export async function api(path: string, body?: unknown, signal?: AbortSignal) {
-  const response = await fetch('/api/' + path, body === undefined ? {} : {
+  const response = await fetch('/api/' + path, body === undefined ? (signal ? {signal} : {}) : {
     ...(signal ? {signal} : {}), method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
   })
   const result = await response.json()

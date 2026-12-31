@@ -6,6 +6,15 @@ import { legacy, type Choice, type World } from './context'
 import { initial, normalize, reconcileWorlds, type Tab } from './layout'
 const useWorkspace = defineStore('workspace', { state:initial })
 
+export type EditCopy={branch:string;actor:string|null;viewer:string;kind:string;fields:Record<string,string>}
+type EditState={seq:number;id:string;copy:EditCopy|null}
+declare global {
+  interface Window {
+    noteEdit?:(source:object,copy:EditCopy|null)=>void
+    editState?:EditState
+  }
+}
+
 export function workspace() {
   const ui = useWorkspace()
   const catalog = ref<World[]>([])
@@ -52,6 +61,16 @@ export function workspace() {
   let revision = 0, dirty = false, pending: Promise<boolean> | undefined
   let timer = 0
   const bridge = (window as any).chrome?.webview
+  // 每个编辑面板只清理自己当前的副本。退出时宿主还能同步取回最后一笔，防止消息尚在队列中。
+  let owner:object|undefined,seq=0
+  window.noteEdit=(source,copy)=>{
+    if(!copy && owner!==source)return
+    const old=window.editState
+    const id=old && owner===source?old.id:crypto.randomUUID()
+    owner=copy?source:undefined
+    window.editState={seq:++seq,id,copy}
+    bridge?.postMessage('edit:'+JSON.stringify(window.editState))
+  }
   const edits: Record<string,string> = {}
   function recordInput(value:string) {
     edits[key.value] = value
@@ -182,10 +201,13 @@ export function workspace() {
   }
 
   const host = window as Window & { saveResult?: string; saveWorkspace?: () => void; reloadWorkspace?: () => void }
+  let saving=0
   host.saveWorkspace = () => {
+    const operation=++saving
     host.saveResult = 'pending'
-    Promise.all([flush(),window.flushCreation?.()??true,window.flushChat?.()??true]).then(results=>host.saveResult=results.every(Boolean)?'ok':'error')
-      .catch(()=>host.saveResult='error')
+    Promise.all([flush(),window.flushCreation?.()??true,window.flushChat?.()??true]).then(results=>{
+      if(operation===saving)host.saveResult=!results.every(Boolean)?'error':host.editState?.copy?'draft':'ok'
+    }).catch(()=>{if(operation===saving)host.saveResult='error'})
   }
   host.reloadWorkspace = () => { void refresh(); if (attempt || dirty) void flush(); else void restore().catch(() => problem.value='恢复失败，请重试') }
   watch(connected, value => { if (value && loaded.value) host.reloadWorkspace?.() })

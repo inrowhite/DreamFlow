@@ -42,6 +42,11 @@ public sealed class Store(string file) : DbContext
     public DbSet<ArchiveOperation> ArchiveOperations => Set<ArchiveOperation>();
     public DbSet<ExampleBatch> ExampleBatches => Set<ExampleBatch>();
     public DbSet<ExampleReceipt> ExampleReceipts => Set<ExampleReceipt>();
+    public DbSet<BranchClock> BranchClocks => Set<BranchClock>();
+    public DbSet<ClockTarget> ClockTargets => Set<ClockTarget>();
+    internal TimeProvider ClockTime { get; init; } = TimeProvider.System;
+    internal bool ClockRecoveryPending { get; init; }
+    internal bool HasClocks => Database.GetAppliedMigrations().Contains(ClockSchema.Id);
     bool? archives;
     internal bool HasArchives => archives??=Database.GetAppliedMigrations().Contains(ArchiveManagementSchema.Id);
     bool? revisions;
@@ -132,6 +137,12 @@ public sealed class Store(string file) : DbContext
         GroupRequestSchema.Configure(model);
         ArchiveManagementSchema.Configure(model);
         ExampleSchema.Configure(model);
+        ClockSchema.Configure(model);
+        LifeSchema.Configure(model);
+        LifeDeliverySchema.Configure(model);
+        LifeEventSchema.Configure(model);
+        SocialSchema.Configure(model);
+        LifeRunSchema.Configure(model);
     }
 
     public List<Message> Page(string conversation, long? before, int size) =>

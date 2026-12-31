@@ -53,6 +53,12 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
         if(group==null ? owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup :
             !GroupChat.OriginMatches(db,group,row,attempt))
             throw new InvalidDataException("群回复和任务来源不匹配。");
+        if(owner.Purpose==CallPurpose.Life || db.Database.GetAppliedMigrations().Contains(LifeSchema.Id))
+        {
+            var job=db.Set<LifeJob>().SingleOrDefault(j=>j.TaskId==row.Id);
+            if(job==null ? owner.Purpose==CallPurpose.Life : !LifeService.OriginMatches(job,row,attempt))
+                throw new InvalidDataException("生活任务与流水来源不匹配。");
+        }
         return charge;
     }
 
@@ -76,14 +82,22 @@ internal sealed class CallStore(Profile profile,Billing ledger,bool online)
                 throw new CatalogError("该操作已用于不同请求，请重新核对。");
             return (prior,false);
         }
-        if (online && !confirmed) throw new CatalogError("请先确认本次在线发送。");
+        if (online && !confirmed && plan.Authority==null) throw new CatalogError("请先确认本次在线发送。");
+        if(plan.Authority!=null && (confirmed || plan.Owner.Purpose!=CallPurpose.Life ||
+            !plan.Authority.Covers(db,ledger,plan.Quote)))throw new CatalogError("请核对后台授权。");
         plan.Verify(db,online,ledger);
         var origin=new CallOrigin(plan.OperationId,Guid.NewGuid(),Guid.NewGuid(),Guid.NewGuid(),plan.Owner,
-            online?"explicit":plan.Quote.Request.Background?"simulation-budget":confirmed?"simulation-confirmed":"simulation");
-        var charge=ledger.Reserve(db,plan.Quote,confirmed,origin);
+            plan.Authority!=null?"life-budget":online?"explicit":plan.Quote.Request.Background?"simulation-budget":confirmed?"simulation-confirmed":"simulation");
+        var charge=ledger.Reserve(db,plan.Quote,confirmed,origin,plan.Authority);
         var row=new ModelCall(origin.TaskId,origin.OperationId,origin.AttemptId,origin.ResultId,
             online?charge.Id:null,online?null:charge.Id,plan.Digest,charge.Details.Started);
         db.ModelCalls.Add(row);
+        if(plan.Owner.Purpose==CallPurpose.Life)
+        {
+            var job=db.Set<LifeJob>().Find(plan.OperationId)??throw new CatalogError("生活任务不存在。");
+            if(job.TaskId!=null)throw new CatalogError("已经受理此任务。");
+            db.Entry(job).Property(j=>j.TaskId).CurrentValue=row.Id;
+        }
         if(plan.Owner.Purpose is CallPurpose.LocalChat or CallPurpose.OnlineChat)
         {
             var turn=db.ChatTurns.Find(plan.OperationId)!;

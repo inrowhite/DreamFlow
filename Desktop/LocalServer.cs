@@ -17,18 +17,83 @@ sealed class Changes : Hub { }
 sealed class LocalServer : IDisposable
 {
     readonly WebApplication app;
+    internal BranchClocks Clock { get; }
+    readonly LifeService life;
+    readonly object automationGate=new();
+    bool automationBlocked;
+    readonly System.Threading.Timer checkpoint;
+#if !PORTABLE
+    int onlineAttempts;
+    internal int ClockTransportAttempts=>(TrialTest?.Calls??0)+Volatile.Read(ref onlineAttempts);
+#endif
+    internal async Task NotifyClock()
+    {
+        life.Wake();
+        try { await app.Services.GetRequiredService<IHubContext<Changes>>().Clients.All.SendAsync("clock"); }
+        catch (Exception) { /* 通知不决定提交结果，重开后从数据库刷新。 */ }
+    }
+    internal ClockView ChangeClock(ClockCommand command)
+    {
+        ClockView view;
+        lock(automationGate)view=Clock.Apply(command);
+        _=NotifyClock();
+        return view;
+    }
+    internal LifeStatus AutomationStatus()=>life.Status();
+    internal LifeView ReviewAutomation(Guid branch)=>life.Read(branch,"author");
+    internal LifeStatus ChangeAutomation(LifeAutomationCommand command)
+    {
+        lock(automationGate)
+        {
+            if(automationBlocked && command.Action is "start" or "resume")
+                throw new CatalogError("时钟挂起或应用正在退出，请重新核对。");
+            return life.Automation(command);
+        }
+    }
+    // 休眠或退出与作者开启使用同一把锁。即便时钟写入失败，旧代次也不能继续投递。
+    internal void PowerChanged(bool suspend)
+    {
+        lock(automationGate)
+        {
+            if(suspend)
+            {
+                automationBlocked=true;
+                life.SuspendAutomation();
+                Clock.Suspend();
+            }
+            else
+            {
+                Clock.Resume();
+                automationBlocked=false;
+            }
+        }
+    }
+    internal void StopClock()
+    {
+        lock(automationGate)
+        {
+            life.SuspendAutomation();
+            Clock.Stop();
+            automationBlocked=true;
+        }
+    }
     internal Task NotifyChat()=>app.Services.GetRequiredService<IHubContext<Changes>>().Clients.All.SendAsync("chat");
     readonly ModelCallExecutor simulationCalls;
+#if !PORTABLE
     internal readonly ChatSmoke.TrialTransport? TrialTest;
+    internal Action<string,Guid>? LifeStage;
+#endif
     readonly ModelCallExecutor onlineCalls;
     readonly System.Threading.Timer expiry;
     readonly GroupChat group;
     readonly ModelGateway gateway;
     readonly ModelGateway online;
-    sealed class SmokeResponse(Profile fixture) : HttpMessageHandler
+#if !PORTABLE
+    sealed class SmokeResponse(Profile fixture,Action count) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken token)
         {
+            count();
             if(request.RequestUri?.Host=="group.invalid")return GroupSmoke.OnlineResponse(fixture,request,token);
             if(request.RequestUri?.Host=="chat.invalid")return PrivateReply(request,token);
             if (request.RequestUri?.Host!="api.deepseek.com") throw new InvalidOperationException();
@@ -62,6 +127,7 @@ sealed class LocalServer : IDisposable
                 """{"choices":[{"message":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":2}}""") };
         }
     }
+#endif
     record TrialRead(TrialKey Key,Target? Target);
     record TrialCost(TrialKey Key,ChatCost Cost);
     record TrialCommand(Guid Id, bool Confirmed = false);
@@ -70,7 +136,11 @@ sealed class LocalServer : IDisposable
     public const string Header = "X-DreamFlow-Session";
     public string Key { get; } = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
 
-    public LocalServer(Profile profile, bool verify = false, bool delayPage = false)
+#if PORTABLE
+    public LocalServer(Profile profile)
+#else
+    public LocalServer(Profile profile, bool verify = false, bool delayPage = false, bool standardSimulation = false)
+#endif
     {
         this.profile = profile;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
@@ -89,12 +159,16 @@ sealed class LocalServer : IDisposable
         app.UseDefaultFiles();
         app.UseStaticFiles();
         app.MapHub<Changes>("/changes", o => o.Transports = HttpTransportType.LongPolling);
+#if PORTABLE
+        app.MapGet("/api/status", () => new { version = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(LocalServer).Assembly.Location).ProductVersion?.Split('+')[0], directory = profile.Root });
+#else
         int slowStart = delayPage ? 1 : 0;
         app.MapGet("/api/status", async () =>
         {
             if (Interlocked.Exchange(ref slowStart, 0) == 1) await Task.Delay(8200);
             return new { version = System.Diagnostics.FileVersionInfo.GetVersionInfo(typeof(LocalServer).Assembly.Location).ProductVersion?.Split('+')[0], directory = profile.Root };
         });
+#endif
         app.MapGet("/api/recovery", () => DraftJournal.Read(profile).Concat(DraftJournal.ReadCreation(profile)));
         app.MapPost("/api/creation/recovery/{id:guid}/discard", (Guid id) =>
         {
@@ -107,6 +181,10 @@ sealed class LocalServer : IDisposable
             return Results.Ok(new { removed = true });
         });
         app.MapGet("/api/workspace", () => Workspace.Read(profile));
+        Clock=new(profile);
+        Clock.Start();
+        app.MapGet("/api/clock",Clock.Read);
+        app.MapPost("/api/clock",(ClockCommand command)=>ChangeClock(command));
         var worlds = new Worlds(profile);
         app.MapGet("/api/worlds", worlds.List);
         app.MapPost("/api/worlds", (WorldCommand command) => command.Action is "archive" or "restore"
@@ -164,10 +242,15 @@ sealed class LocalServer : IDisposable
         BillingApi.Map(app, profile);
         var agents = new Agents(profile);
         var hub = app.Services.GetRequiredService<IHubContext<Changes>>();
-        if(verify)TrialTest=new();
-        simulationCalls=new(profile,TrialTest is null?new MockCompletions():TrialTest);
         var vault=new WindowsCredentials(profile);
-        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse(profile) : null));
+#if PORTABLE
+        simulationCalls=new(profile,new MockCompletions());
+        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read));
+#else
+        if(verify && !standardSimulation)TrialTest=new();
+        simulationCalls=new(profile,TrialTest is null?new MockCompletions():TrialTest);
+        onlineCalls=new(profile,new OnlineCompletions(profile,vault.Read,verify ? new SmokeResponse(profile,()=>Interlocked.Increment(ref onlineAttempts)) : null));
+#endif
         var trials=new CharacterTrials(simulationCalls,onlineCalls);
         expiry=new System.Threading.Timer(_=>{
             try {trials.Expire();}
@@ -184,6 +267,24 @@ sealed class LocalServer : IDisposable
         var chat=new PrivateChat(simulationCalls,NotifyChat,onlineCalls);
         chat.Recover();
         group=new GroupChat(profile,simulationCalls,NotifyChat,onlineCalls);
+        life=new LifeService(profile,simulationCalls,onlineCalls,async ()=>{
+            await hub.Clients.All.SendAsync("life");
+            await NotifyChat();
+        })
+#if !PORTABLE
+        {OnStage=(stage,id)=>LifeStage?.Invoke(stage,id)}
+#endif
+        ;
+        EditRecovery.Map(app,profile);
+        var living=app.MapGroup("/api/life");
+        living.MapGet("/status",life.Status);
+        living.MapPost("/automatic",(LifeAutomationCommand command)=>ChangeAutomation(command));
+        living.MapGet("/{branchId:guid}",(Guid branchId,string? viewer)=>life.Read(branchId,viewer??"me"));
+        living.MapPost("/edit",(LifeEdit edit)=>life.Edit(edit));
+        living.MapPost("/event",(LifeEventEdit edit)=>life.Event(edit));
+        living.MapPost("/preview",(LifeRequest request)=>life.Preview(request));
+        living.MapPost("/confirm",(LifeApproval approval)=>life.ConfirmForPanel(approval));
+        living.MapPost("/stop",(LifeStop stop)=>life.Stop(stop));
         group.Recover();
         var groups=app.MapGroup("/api/groups");
         groups.MapGet("/spaces",group.Spaces);
@@ -300,7 +401,11 @@ sealed class LocalServer : IDisposable
         });
         gateway = new ModelGateway(simulationCalls, () => hub.Clients.All.SendAsync("trial"));
         online=new ModelGateway(onlineCalls,
+#if PORTABLE
+            ()=>hub.Clients.All.SendAsync("onlineTrial"));
+#else
             ()=>verify ? Task.CompletedTask : hub.Clients.All.SendAsync("onlineTrial"));
+#endif
         var studio=new CreationStudio(simulationCalls,onlineCalls,()=>hub.Clients.All.SendAsync("creation"));
         var creation=app.MapGroup("/api/creation");
         creation.MapGet("/list/{kind}",(string kind)=>studio.List(kind));
@@ -359,12 +464,17 @@ sealed class LocalServer : IDisposable
             // 数据已提交，通知异常不能改变保存结果。
             try
             {
+#if !PORTABLE
                 if (verify) throw new IOException("模拟通知失败");
+#endif
                 await hub.Clients.All.SendAsync("saved", update.Revision + 1);
             }
             catch (Exception) { /* 重连时按数据库修订恢复。 */ }
             return Results.Ok(new { revision = update.Revision + 1 });
         });
+#if PORTABLE
+        app.MapPost("/api/backup", () => new { name = Path.GetFileName(Backup.Create(profile)) });
+#else
         int failBackup = verify ? 1 : 0;
         app.MapPost("/api/backup", () =>
         {
@@ -373,8 +483,17 @@ sealed class LocalServer : IDisposable
         });
         if (verify)
             app.MapGet("/api/fault", (HttpContext ctx) => Task.FromException(new Exception(ctx.Request.QueryString.Value)));
+#endif
         app.StartAsync().GetAwaiter().GetResult();
         Home = new Uri(app.Urls.Single());
+        checkpoint=new System.Threading.Timer(_=>{
+            try { Clock.Checkpoint(); }
+            catch(Exception)
+            {
+                try { File.AppendAllText(Path.Combine(profile.Root,"Logs","service.log"),$"{DateTimeOffset.UtcNow:O} checkpoint_failed\n"); }
+                catch(Exception) { }
+            }
+        },null,TimeSpan.FromSeconds(30),TimeSpan.FromSeconds(30));
     }
 
     async Task Protect(HttpContext context, RequestDelegate next)
@@ -393,7 +512,30 @@ sealed class LocalServer : IDisposable
             await context.Response.WriteAsJsonAsync(new { error = "会话无效，请重新打开应用。" });
             return;
         }
-        try { await next(context); }
+        try
+        {
+            await next(context);
+            if(HttpMethods.IsPost(request.Method) && context.Response.StatusCode<300 &&
+                request.Path.Value?.TrimEnd('/').ToLowerInvariant() is string path &&
+                (path is "/api/people" or "/api/worlds" or "/api/examples" or "/api/archive/apply" or
+                    "/api/agents" or "/api/providers" or "/api/providers/delete" or "/api/creation/decide" or
+                    "/api/billing/settings" or "/api/billing/simulate" or "/api/billing/reconcile" or
+                    "/api/chat/model" or "/api/chat/revoke" or "/api/chat/authorize" or "/api/chat/open" or
+                    "/api/chat/send" or "/api/chat/revise" or "/api/chat/withdraw" or
+                    "/api/groups/cross-open" or "/api/groups/open" or "/api/groups/private" or
+                    "/api/groups/change" or "/api/groups/send" or "/api/groups/revise" ||
+                    path.StartsWith("/api/groups/") && path.EndsWith("/revoke")))
+            {
+                // 这些写入不经过生活面板。重新核对当前授权，不将编辑行为解释为新授权。
+                life.Wake();
+                if(path is "/api/agents" or "/api/providers" or "/api/providers/delete" ||
+                    path.StartsWith("/api/billing/") || path.StartsWith("/api/chat/"))
+                {
+                    try { await app.Services.GetRequiredService<IHubContext<Changes>>().Clients.All.SendAsync("life"); }
+                    catch(Exception) { /* 提交已完成，重连后重新读取。 */ }
+                }
+            }
+        }
         catch (InvalidDataException) when (request.Path=="/api/backup" && !context.Response.HasStarted)
         {
             context.Response.StatusCode=409;
@@ -430,6 +572,7 @@ sealed class LocalServer : IDisposable
         }
     }
 
+#if !PORTABLE
     public async Task Verify(string previous)
     {
         using var client = new HttpClient { BaseAddress = Home };
@@ -453,9 +596,16 @@ sealed class LocalServer : IDisposable
         }
     }
 
+#endif
     public void Dispose()
     {
+        checkpoint.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        // 时钟保存失败也必须先停止所有执行器并回收在途请求。
+        Exception? error=null;
+        try { StopClock(); }
+        catch(Exception failure) { error=failure; }
         expiry.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        life.Dispose();
         group.BeginShutdown();
         simulationCalls.Dispose();
         onlineCalls.Dispose();
@@ -465,5 +615,6 @@ sealed class LocalServer : IDisposable
         app.StopAsync().GetAwaiter().GetResult();
         app.DisposeAsync().AsTask().GetAwaiter().GetResult();
         CharacterTrials.Cleanup(profile,true);
+        if(error!=null)throw new IOException("退出时未能保存时钟。",error);
     }
 }

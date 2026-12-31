@@ -16,7 +16,10 @@ public record GroupSummary(Guid Id,string Label,string Me,string World,string Br
 }
 public record ConversationList(ChatCard[] Items,GroupSummary[] Groups,Guid? Last,bool Enter);
 public record GroupMessage(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,
-    string Mode,int Version,Guid SenderId,string? Origin=null,string Channel="self",Target? OriginalTarget=null);
+    string Mode,int Version,Guid SenderId,string? Origin=null,string Channel="self",Target? OriginalTarget=null)
+{
+    public bool Life {get;init;}
+}
 public record GroupPage(GroupSummary Room,GroupMessage[] Items,ChatInput Input,bool More);
 
 public sealed partial class GroupChat
@@ -79,6 +82,7 @@ public sealed partial class GroupChat
     public bool Display(ChatDisplayEdit edit)=>Writes.Run(profile,db=>{
         Check(db,edit.ConversationId,true);
         if(edit.Display==null)throw Changed();
+        if(Preferences(db,edit.ConversationId).Muted!=edit.Display.Muted)LifeChat.Invalidate(db,edit.ConversationId);
         Workspace.Write(db,DisplayKey(edit.ConversationId),JsonSerializer.Serialize(edit.Display));
         Workspace.Write(db,"group.immersive."+edit.ConversationId,edit.Display.Immersive?"1":"0");
         return true;
@@ -123,6 +127,11 @@ public sealed partial class GroupChat
     {
         if(line.Mine)return line;
         var origin=SourceRound(db,line.Id,line.Version);
+        if(origin==null && LifeChat.Available(db) && db.Set<LifeDelivery>().Find(line.Id) is {Group:true} life)
+        {
+            // 主动台词没有原提问，不能成为群历史外发或重生成的凭据。
+            return line with {Life=true,Channel=life.Online?"online":"demo",OriginalTarget=life.Online?null:Agents.Demo};
+        }
         if(origin is Guid id && db.Set<GroupRequest>().Find(id) is {Online:true} r)
         {
             var quote=db.Charges(true).Find(r.ChargeId)?.Details.Quote.Request;

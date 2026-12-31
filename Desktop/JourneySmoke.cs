@@ -40,7 +40,7 @@ static partial class GroupSmoke
         if(upgrade)
         {
             using var db=new Store(profile.Database);
-            Check(db.Database.GetAppliedMigrations().Count()==22 && db.ExampleBatches.Count()==(restart?1:0)
+            Check(db.Database.GetAppliedMigrations().Count()==28 && db.ExampleBatches.Count()==(restart?1:0)
                 && db.Assets.Count()==2 && db.ChatMessages.Count()==2 && db.GroupPosts.Count()==(restart?8:7)
                 && db.Charges(true).Count()==2 && db.Charges(true).Count(c=>c.State=="pending")==1,
                 "upgraded history, images, pending charge, no automatic example or resend");
@@ -50,7 +50,7 @@ static partial class GroupSmoke
         if(restart)
         {
             using var db=new Store(profile.Database);
-            Check(db.Database.GetAppliedMigrations().Count()==22 && db.Charges(true).Count()==(upgrade?2:0),"reopen schema and online ledger");
+            Check(db.Database.GetAppliedMigrations().Count()==28 && db.Charges(true).Count()==(upgrade?2:0),"reopen schema and online ledger");
             await js("listWorlds()");
             await expect("!!el('[data-examples]:enabled')","examples discoverable on restart");
             if(blank)

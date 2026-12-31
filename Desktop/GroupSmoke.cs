@@ -46,8 +46,9 @@ static partial class GroupSmoke
     static int Pair(DirectoryInfo folder,bool replies,bool cross=false,bool online=false,bool archive=false,string? journey=null)
     {
         Console.OutputEncoding=System.Text.Encoding.UTF8;
-        foreach(var restart in new[]{false,true})
+        for(int pass=0;pass<(journey=="--exit-smoke"?3:2);pass++)
         {
+            var restart=pass!=0;
             var exe=Environment.ProcessPath!;
             var info=new ProcessStartInfo(exe){UseShellExecute=false,CreateNoWindow=true,
                 RedirectStandardOutput=true,RedirectStandardError=true,
@@ -68,6 +69,7 @@ static partial class GroupSmoke
             if(cross)info.ArgumentList.Add("--cross-child");
             if(replies)info.ArgumentList.Add("--group-response");
             if(restart)info.ArgumentList.Add("--restart");
+            if(pass==2)info.ArgumentList.Add("--second-restart");
             using var child=Process.Start(info)!;
             var output=child.StandardOutput.ReadToEndAsync();
             var errors=child.StandardError.ReadToEndAsync();
@@ -76,6 +78,12 @@ static partial class GroupSmoke
             Console.Error.Write(errors.GetAwaiter().GetResult());
             if(child.ExitCode!=0)return child.ExitCode;
             Console.WriteLine($"PASS group desktop process exited restart={restart}");
+        }
+        if(journey=="--exit-smoke")
+        {
+            var dir=Path.Combine(folder.FullName,"Recovery","Editors");
+            if(!Directory.Exists(dir) || Directory.EnumerateFiles(dir).Any())throw new InvalidOperationException("unused edit copy");
+            Console.WriteLine("PASS exit no residual file after explicit discard and system menu exit");
         }
         if(online || archive || journey!=null)return 0;
         var profile=new Profile(folder.FullName);
@@ -181,6 +189,38 @@ static partial class GroupSmoke
               select=t=>many('[data-room]').find(e=>e.innerText.includes(t)).click(),
               clean=()=>!/(私聊原文|私聊草稿|不可见资料|隐蔽动机|作者备注)/.test(el('.conversation').innerText+el('.group-space').innerText)
             """);
+#if !PORTABLE
+        if(Environment.GetCommandLineArgs().Contains("--automatic-smoke"))
+        {
+            await window.VerifyAutomatic(restart,Js,Capture);
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--exit-smoke"))
+        {
+            await window.VerifyExit(Environment.GetCommandLineArgs().Contains("--second-restart")?2:restart?1:0,Js,Capture);
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--reconnect-smoke"))
+        {
+            await window.VerifyReconnect(restart,Js,Capture);
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--social-smoke"))
+        {
+            await window.VerifySocial(restart,Js,Capture);
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--life-smoke"))
+        {
+            await window.VerifyLife(restart,Js,Capture);
+            return;
+        }
+        if(Environment.GetCommandLineArgs().Contains("--clock-smoke"))
+        {
+            await window.VerifyClock(restart,Js,Capture);
+            return;
+        }
+#endif
         if(Environment.GetCommandLineArgs().Contains("--journey-child"))
         {
             await Journey(window,profile,restart,expect,Js,Capture,server);

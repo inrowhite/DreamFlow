@@ -69,7 +69,7 @@ public sealed partial class PrivateChat
                 !db.ChatChanges.Any(c=>c.MessageId==message && c.Previous==v.Number))).ToArray();
         var current=editions.SingleOrDefault(v=>v.Current);
         var trigger=current==null || m.ResultId==null?null:Origin(db,m,current.Version)?.MessageId;
-        var problem=current==null?"消息已停用。":m.ResultId!=null &&
+        var problem=current==null?"消息已停用。":m.StoryTime!=null?"主动发言没有原提问，不能重新生成。":m.ResultId!=null &&
             (trigger==null || db.ChatMessages.Find(trigger) is not {Disabled:false})?"原提问已停用或来源无法核实。":null;
         return new(trigger,editions,problem);
     }
@@ -86,7 +86,10 @@ public sealed partial class PrivateChat
         var room=Room(db,edit.ConversationId,true);
         var m=TargetMessage(db,room,edit.Target);
         var dependencies=Dependencies(db,room);
-        if(dependencies=="" || Origin(db,m,edit.Target.Version)==null)throw Changed();
+        var life=m.StoryTime!=null && edit.Candidate==null && edit.Target.Version==1 && LifeChat.Available(db) &&
+            db.Set<LifeDelivery>().Any(d=>d.PrivateId==m.Id && d.ResultId==m.ResultId && d.RoomId==room.Id &&
+                d.ActorId==m.SenderId && d.StoryTicks==m.StoryTime && d.Sequence==m.Sequence);
+        if(dependencies=="" || !life && Origin(db,m,edit.Target.Version)==null)throw Changed();
         pending=db.ChatTurns.SingleOrDefault(t=>t.ConversationId==room.Id && t.Number==room.Turn && t.State=="waiting");
         candidate=null;
         if(edit.Candidate is Guid id)

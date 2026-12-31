@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 namespace DreamFlow.Core;
 
 [JsonConverter(typeof(JsonStringEnumConverter<CallPurpose>))]
-public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat, CharacterTrial, LocalGroup, OnlineGroup }
+public enum CallPurpose { Trial, Compatibility, SampleDraft, SampleReview, InitializeWorld, Directions, CreateCharacter, ReviseCharacter, LocalChat, OnlineChat, CharacterTrial, LocalGroup, OnlineGroup, Life }
 
 public record Participant(Guid Id,Guid Revision,Guid AuthorizationRevision,string Control)
 {
@@ -45,6 +45,8 @@ internal sealed class CallPlan
     public string Digest { get; }
     internal CreationContract? Creation { get; }
     internal TrialContract? Trial { get; }
+    // 只在本次后端调度存活。恢复收件不能重建授权。
+    internal LifeAuthority? Authority {get;init;}
 
     internal CallPlan(Guid operationId,CallOwner owner,CompletionRequest request,Quote quote,CreationContract? creation=null,TrialContract? trial=null)
     {
@@ -66,13 +68,18 @@ internal sealed class CallPlan
         var copy=new CallPlan(OperationId,JsonSerializer.Deserialize<CallOwner>(JsonSerializer.SerializeToUtf8Bytes(Owner))!,
             Request with {Messages=[..Request.Messages]},Quote,
             Creation==null?null:JsonSerializer.Deserialize<CreationContract>(JsonSerializer.SerializeToUtf8Bytes(Creation)),
-            Trial==null?null:JsonSerializer.Deserialize<TrialContract>(JsonSerializer.SerializeToUtf8Bytes(Trial)));
+            Trial==null?null:JsonSerializer.Deserialize<TrialContract>(JsonSerializer.SerializeToUtf8Bytes(Trial))){Authority=Authority};
         if (copy.Digest!=Digest) throw new CatalogError("预览内容已变化，请重新核对。");
         return copy;
     }
 
     internal void Verify(Store db,bool online,Billing? ledger=null)
     {
+        if(Owner.Purpose==CallPurpose.Life)
+        {
+            LifeService.Verify(db,this,online,ledger);
+            return;
+        }
         if(Owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup)
         {
             GroupChat.Verify(db,this,online,ledger);
@@ -129,6 +136,7 @@ internal sealed class CallPlan
 
     internal static bool Current(Store db,CallOwner owner,Quote quote)
     {
+        if(owner.Purpose==CallPurpose.Life)return LifeService.Current(db,owner,quote);
         if(owner.Purpose is CallPurpose.LocalGroup or CallPurpose.OnlineGroup)
             return (quote.Request.Provider!=Guid.Empty)==(owner.Purpose==CallPurpose.OnlineGroup) && GroupChat.Current(db,owner);
         if(owner.Purpose==CallPurpose.OnlineChat)

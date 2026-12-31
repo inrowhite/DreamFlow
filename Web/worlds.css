@@ -28,6 +28,9 @@
 .world-name { width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .world-badge { position:absolute; top:14px; right:14px; padding:5px 10px; font-size:12px; background:#14122dc9; border-radius:8px }
 .world-badge svg { height:14px;width:14px }
+.world-badge.clock-badge {left:12px;right:auto;color:var(--good);background:var(--base);gap:5px}
+.world-detail .branch-item .branch-clock {color:var(--good);font-size:13px}
+.branch-item [data-clock-branch] {min-height:36px}
 .world-empty { min-height:340px; padding:14px; gap:8px }
 .world-empty img { width:min(390px,70%);max-height:27vh }
 .world-empty h2 {font:600 32px/1.4 var(--song);letter-spacing:.04em}

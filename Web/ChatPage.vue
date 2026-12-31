@@ -18,7 +18,7 @@ import ArchiveDialog from './ArchiveDialog.vue'
 import './chat.css'
 import './group.css'
 
-const props=defineProps<{target:string}>()
+const props=defineProps<{target:string,request:number}>()
 const emit=defineEmits<{catalog:[];people:[];worlds:[];notes:[];settings:[];mode:[online:boolean]}>()
 const online=ref(false),previewId=ref<string>(),retry=ref<Progress>(),usage=ref<Usage>()
 const revisions=ref<InstanceType<typeof ChatRevisions>>()
@@ -494,6 +494,18 @@ function keys(e:KeyboardEvent){
     void nextTick(()=>search.value?.focus())
   }
 }
+// 从分支生活返回时，即使上次跳转目标相同，用户也可能已手动浏览另一会话。
+watch(()=>props.request,()=>{
+  if(!props.target || !ready.value)return
+  if(rooms.value.some(r=>r.id===props.target && !r.archived)){
+    void choose(props.target)
+    void refresh()
+  }else{
+    selected=props.target
+    ready.value=false
+    void refresh()
+  }
+})
 watch(connected,value=>{if(value)void refresh();else progress.value=null})
 onMounted(()=>{
   document.addEventListener('visibilitychange',markRead)
@@ -593,12 +605,12 @@ onBeforeUnmount(()=>{
             <span class="face"><img v-if="room.avatar" alt="" :src="'/api/images/'+room.avatar+'?small=true'"><Feather v-else/></span>
             <h2>{{room.label}}</h2><p v-if="room.archived">暂无历史消息。</p><template v-else><p>从一句问候开始吧。</p><small>{{room.group?'发言后可手动邀请人物回应。':online?'先核对接收服务和资料范围，再发送。':'回复来自本地示例，不读取人物秘密。'}}</small></template>
           </div>
-          <div v-for="(m,i) in lines" :key="m.id" :data-sequence="m.sequence">
+          <div v-for="(m,i) in lines" :key="m.id" :data-sequence="m.sequence" :data-life-message="m.life?m.id:undefined">
             <div class="date" v-if="separated(i)">{{date(m.time)}}　{{time(m.time)}}</div>
             <div class="speech" :class="{mine:m.mine}">
               <span class="face"><img v-if="m.avatar" alt="" :src="'/api/images/'+m.avatar+'?small=true'"><UserRound v-else/></span>
-              <div><small>{{m.label}}{{room.group?(m.mine?(m.label==='我'?'':' · 我'):' · '+(m.origin || m.senderId?.slice(0,6))+(m.channel==='online'?' · 在线':' · 模拟')):m.mode==='online'?' · 在线':' · 模拟'}} <time>{{time(m.time)}}</time>
-                <button class="message-tools" title="查看版本、重生成或删除" aria-label="消息与版本" data-message-tools :disabled="!connected" @click="room.group?groupHistory?.open(m):revisions?.open(m)">{{m.version>1?'第 '+m.version+' 版 ':''}}•••</button></small>
+              <div><small>{{m.label}}{{room.group?(m.mine?(m.label==='我'?'':' · 我'):' · '+(m.origin || m.senderId?.slice(0,6))+(m.channel==='online'?' · 在线':' · 模拟')):m.mode==='online'?' · 在线':' · 模拟'}}<span v-if="m.life" class="life-origin"> · 生活发言</span> <time>{{time(m.time)}}</time>
+                <button class="message-tools" :title="m.life?'查看或停用生活发言':'查看版本、重生成或删除'" aria-label="消息与版本" data-message-tools :disabled="!connected" @click="room.group?groupHistory?.open(m):revisions?.open(m)">{{m.version>1?'第 '+m.version+' 版 ':''}}•••</button></small>
                 <div class="bubble" data-chat-message><template v-if="room.display?.immersive"><span v-for="(part,j) in performanceParts(m.text)" :key="j" :class="part.kind">{{part.value}}</span></template><template v-else>{{m.text}}</template></div></div>
             </div>
           </div>

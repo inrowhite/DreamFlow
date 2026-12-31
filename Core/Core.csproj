@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
     <InternalsVisibleTo Include="Checks" />
+    <InternalsVisibleTo Include="DreamFlow" Condition="'$(PortableBuild)' != 'true'" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
     <PackageReference Include="SkiaSharp" Version="4.159.0" />
   </ItemGroup>

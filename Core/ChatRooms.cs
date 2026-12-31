@@ -11,7 +11,10 @@ public record ChatDisplayEdit(Guid ConversationId,ChatDisplay Display);
 public record ChatRead(Guid ConversationId,long Sequence);
 public record ChatCard(Guid Id,string Label,string Me,string World,string Branch,int Edition,Guid? Avatar,
     Guid? Portrait,Guid? MyAvatar,string? Recent,DateTimeOffset? Time,long Last,long History,bool Archived,Guid ActorId,string RecentMode="demo",ChatDisplay? Display=null,int Unread=0,long VisibleLast=0,bool OwnArchived=false,string? ArchiveReason=null);
-public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode,int Version=1);
+public record ChatLineView(Guid Id,long Sequence,bool Mine,string Label,string Text,Guid? Avatar,DateTimeOffset Time,string Mode,int Version=1)
+{
+    public bool Life {get;init;}
+}
 public record ChatPage(ChatCard Room,ChatLineView[] Items,ChatInput Input,ChatProgress? Progress,bool More,ChatInput OnlineInput,ChatUsage? Usage);
 public record ChatEdit(Guid OperationId,Guid ConversationId,long Revision,string Text,int Caret,string Mode="demo");
 public record ChatPosition(Guid ConversationId,long Anchor,bool AlignEnd);
@@ -152,6 +155,9 @@ public sealed partial class PrivateChat
 
     public bool Display(ChatDisplayEdit edit)=>Writes.Run(profile,db=>{
         var room=Room(db,edit.ConversationId,true);
+        if(edit.Display==null)throw Changed();
+        if((Setting<ChatDisplay>(db,DisplayKey(room.Id))?.Muted??false)!=edit.Display.Muted)
+            LifeChat.Invalidate(db,room.Id);
         Workspace.Write(db,DisplayKey(room.Id),JsonSerializer.Serialize(edit.Display));
         return true;
     });
@@ -167,7 +173,7 @@ public sealed partial class PrivateChat
             where m.ConversationId==id && m.Disabled && c.TurnId==null && (before==null || m.Sequence<before)
             orderby m.Sequence descending
             select new ChatLineView(m.Id,m.Sequence,m.SenderId==room.UserId,v.Label,v.Text,v.Avatar,
-                m.Created,m.Mode,v.Number)).Take(20).ToArray();
+                m.Created,m.Mode,v.Number){Life=m.StoryTime!=null}).Take(20).ToArray();
     }
 
     static ChatCard Describe(Store db,ChatThread room)
@@ -194,11 +200,12 @@ public sealed partial class PrivateChat
         var rows=from m in db.ChatMessages.AsNoTracking()
         join t in db.ChatThreads on m.ConversationId equals t.Id
         join v in db.CurrentVersions on m.Id equals v.MessageId
-        where t.Id==id && !m.Disabled && (m.Mode=="demo" || !demoOnly && m.Mode=="online") && m.Sequence>after && (before==null || m.Sequence<before)
+        where t.Id==id && !m.Disabled && (!demoOnly || m.StoryTime==null)
+            && (m.Mode=="demo" || !demoOnly && m.Mode=="online") && m.Sequence>after && (before==null || m.Sequence<before)
         select new {m,t.UserId,v};
         var ordered=after>0?rows.OrderBy(x=>x.m.Sequence):rows.OrderByDescending(x=>x.m.Sequence);
         return ordered.Select(x=>new ChatLineView(x.m.Id,x.m.Sequence,x.m.SenderId==x.UserId,
-            x.v.Label,x.v.Text,x.v.Avatar,x.m.Created,x.m.Mode,x.v.Number));
+            x.v.Label,x.v.Text,x.v.Avatar,x.m.Created,x.m.Mode,x.v.Number){Life=x.m.StoryTime!=null});
     }
 
     public ChatCard[] List()

@@ -11,6 +11,7 @@ namespace DreamFlow.Core;
 public sealed class OnlineCompletions(Profile profile, Func<Guid,string,string> readKey,
     HttpMessageHandler? testHandler=null) : ICompletions
 {
+    internal bool IsIsolated=>testHandler!=null && testHandler is not HttpClientHandler and not SocketsHttpHandler;
     Guid Binding(CompletionRequest plan)
     {
         using var db=new Store(profile.Database);

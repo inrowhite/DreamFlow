@@ -8,7 +8,7 @@
 
 简体中文 · [English](README.en.md)
 
-[**下载 v0.1.0 · Windows x64**](https://github.com/inrowhite/DreamFlow/releases/download/v0.1.0/DreamFlow-0.1.0-win-x64.zip)　·　[快速开始](docs/Getting-Started.md)　·　[版本说明](https://github.com/inrowhite/DreamFlow/releases/tag/v0.1.0)　·　[开发路线](docs/Roadmap.md)
+[**下载 v0.2.0 · Windows x64**](https://github.com/inrowhite/DreamFlow/releases/download/v0.2.0/DreamFlow-0.2.0-win-x64.zip)　·　[快速开始](docs/Getting-Started.md)　·　[版本说明](https://github.com/inrowhite/DreamFlow/releases/tag/v0.2.0)　·　[开发路线](docs/Roadmap.md)
 
 </div>
 
@@ -34,19 +34,29 @@ DreamFlow 是一款面向小说创作者的 Windows 桌面应用。你可以先�
 | ![听雨阁多人模拟回应](docs/images/group.png) | ![不同世界的人物在同一群内交流](docs/images/cross-world.png) |
 | 本人单发、邀请回应、插话或停止，已经送达的消息保留。 | 可以沿用原人物的身份，也可以创建独立副本。 |
 
-[查看更多界面与操作步骤](docs/Getting-Started.md) · 截图来自 v0.1.0 Windows 桌面，使用合成资料和模拟响应。本地模拟采用预设回复。
+[查看更多界面与操作步骤](docs/Getting-Started.md) · 以上截图来自 v0.1.0 Windows 桌面，使用合成资料和模拟响应。本地模拟采用预设回复。
+
+## 让人物主动开口
+
+![沈清霜在听雨阁主动问候，使用本地模拟](docs/images/automatic-local.png)
+
+在「九州仙途」里给沈清霜安排巡桥，再给她留出一段空闲时间。你可以只允许她所在的「听雨阁」群参与自动互动。关窗后，程序会留在托盘，人物可以根据作息和当前话题开口，也可以保持沉默。
+
+**自动互动默认关闭，只使用内置本地模拟。** 它不会调用在线模型或产生真实费用。先设置模拟预算和后台次数，再到「分支生活 → 作者管理 → 自动互动」选择会话和检查间隔。你可以暂停、撤销或从托盘完全退出。再次启动需要重新授权。
+
+[设置一次自动互动](docs/Getting-Started.md#automatic) · [了解模拟与在线费用](docs/Model-Setup.md)
 
 ## 安装与升级
 
 1. 下载上方的 **Windows x64 便携包**，完整解压到新目录，运行 `DreamFlow.exe`。已包含 .NET 运行时，系统需有 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 2. 第一次打开可以体验示例，或直接创建人物。关闭窗口后程序可能仍在运行，完全退出请使用托盘菜单。
-3. **旧版用户先备份并完全退出。** 默认资料位于 `%LOCALAPPDATA%\DreamFlow`。首次打开旧资料库会按需升级至迁移 22，旧版本无法直接打开升级后的库。只想试用时请先[指定独立目录](docs/Data-and-Backup.md)。
+3. **旧版用户先备份并完全退出。** 默认资料位于 `%LOCALAPPDATA%\DreamFlow`。首次打开旧资料库会按需升级至迁移 28，旧版本无法直接打开升级后的库。只想试用时请先[指定独立目录](docs/Data-and-Backup.md)。
 
 ## 哪些内容会发给模型？
 
 - 本地资料由你管理。可区分公开内容、人物私有信息、作者设定、指定知情和仅本地内容。发送前可检查当前请求。
 - 在线调用使用你配置的模型和凭据，可能产生费用。模拟与在线账本分开，缺少可靠用量时保留待核。中断后先查账再决定是否重试。
-- 当前版本由用户发起互动。自主生活、小说正文工作台、长期记忆和故事回档列在[后续计划](docs/Roadmap.md)中。
+- 在线互动仍需手动确认。小说正文工作台、长期记忆和故事回档列在[后续计划](docs/Roadmap.md)中。
 
 [配置模型和 Agent](docs/Model-Setup.md) · [隐私、费用与备份](docs/Data-and-Backup.md) · [更新记录](CHANGELOG.md)
 

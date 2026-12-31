@@ -14,7 +14,9 @@ public static class Writes
     {
         lock (Gate)
         {
-            using var db = new Store(profile.Database);
+            using var db = new Store(profile.Database) {
+                ClockTime=profile.ClockTime,ClockRecoveryPending=BranchClocks.RecoveryPending(profile)
+            };
             using var transaction = db.Database.BeginTransaction();
             T result = change(db);
             db.SaveChanges();

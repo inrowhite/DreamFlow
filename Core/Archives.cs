@@ -107,6 +107,18 @@ public sealed class Archives(Profile profile)
         var (name,own,version)=Identify(db,kind,id);
         scope=Targets(db,kind,id);
         List<string> effects=[], blockers=[];
+        Guid? clockRevision=null;
+        if(kind=="world" && db.HasClocks)
+        {
+            var clock=db.ClockTargets.Single();
+            if(clock.BranchId is Guid active && scope.Branches.SingleOrDefault(b=>b.Id==active) is {} branch)
+            {
+                clockRevision=clock.Revision;
+                effects.Add($"将停止后台时钟「{branch.Name}」。恢复后需重新选择。");
+            }
+            if(action=="delete" && db.BranchClocks.Any(c=>c.WorldId==id))
+                effects.Add("同时删除本世界的故事时间与时钟设置。");
+        }
         string? dependencies=null;
         if(action=="delete")
         {
@@ -178,7 +190,7 @@ public sealed class Archives(Profile profile)
             if(related.Length>0)effects.Add($"关联试聊或创作任务 {related.Length} 项，旧结果不再自动写入。");
         }
         var token=CallPlan.Hash(new{target,name,own,version,epoch=Epoch(db,kind,id),people=People.Revision(db),
-            scope.Branches,scope.Cards,details,dependencies,effects,blockers});
+            scope.Branches,scope.Cards,details,dependencies,effects,blockers,clockRevision});
         return new(kind,id,action,name,token,blockers.Count==0,[..effects],[..blockers]);
     }
 
@@ -237,6 +249,7 @@ public sealed class Archives(Profile profile)
 
     internal static void WorldChanged(Store db,Guid id,bool archive)
     {
+        if(archive)BranchClocks.Archive(db,id);
         if(db.HasArchives)Change(db,"world",id,archive,Targets(db,"world",id));
     }
 

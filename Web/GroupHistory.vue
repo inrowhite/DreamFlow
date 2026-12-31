@@ -17,7 +17,7 @@ const prior=computed(()=>revisionChecks.get(props.room.id))
 const round=computed(()=>props.room.detail?.round)
 const waiting=computed(()=>['waiting','sending','candidate'].includes(round.value?.state??''))
 const locked=computed(()=>props.locked || busy.value || !connected.value || props.room.archived)
-const allowRewrite=computed(()=>!waiting.value && !responseChecks.has(props.room.id) && !props.room.detail?.routes.off)
+const allowRewrite=computed(()=>!line.value?.life && !waiting.value && !responseChecks.has(props.room.id) && !props.room.detail?.routes.off)
 let ticket=0
 function close(){
   ticket++
@@ -44,7 +44,7 @@ async function read(id:string,name:string,item?:Line,removed=false){
   const seq=ticket
   label.value=name
   line.value=item
-  comparing.value=!removed && round.value?.state==='candidate' && round.value.rewrite===id
+  comparing.value=!removed && !item?.life && round.value?.state==='candidate' && round.value.rewrite===id
   busy.value=true
   dialog.value?.showModal()
   try{
@@ -177,7 +177,8 @@ defineExpose({open,retired,compare})
           <b>第 {{e.version}} 版 · {{e.current?'当前':'仅回看'}}</b>
           <div :data-current="e.current?'':undefined">{{e.text}}</div>
         </section>
-        <p v-if="record.problem">{{record.problem}}</p>
+        <p v-if="line?.life">生活发言不能重新生成。</p>
+        <p v-else-if="record.problem">{{record.problem}}</p>
         <p v-else-if="record.trigger && !comparing && !room.archived">{{allowRewrite?'重新生成只请求原发言人，使用当时与当前均获准的内容。':room.detail?.routes.off?'本群已关闭回应。':'请先处理待核对的回应、在途轮次或已有候选。'}}</p>
       </template>
     </div>
@@ -192,7 +193,7 @@ defineExpose({open,retired,compare})
       </template>
       <template v-else-if="target && !room.archived">
         <button data-delete-message :disabled="locked" @click="revise()"><Trash2/>删除消息</button>
-        <template v-if="line && !line.mine && record?.trigger && !record.problem">
+        <template v-if="line && !line.life && !line.mine && record?.trigger && !record.problem">
           <button v-if="line.channel==='online'" data-regenerate-online class="primary" :disabled="locked || !allowRewrite" @click="generate"><RefreshCw/>预览在线重生成</button>
           <button v-else data-regenerate class="primary" :disabled="locked || !allowRewrite" @click="generate"><RefreshCw/>预览模拟重生成</button>
         </template>

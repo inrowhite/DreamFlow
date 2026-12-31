@@ -37,6 +37,19 @@ internal static partial class PermanentDelete
 
         public string Read()
         {
+            if(db.Database.GetAppliedMigrations().Contains(LifeSchema.Id))
+            {
+                if(kind=="world")
+                {
+                    var clocks=db.BranchClocks.Where(c=>c.WorldId==id).Select(c=>c.Id);
+                    Block(db.Set<LifeJob>().Count(j=>clocks.Contains(j.BranchId)),"生活任务与历史仍在引用");
+                    Block(db.Set<LifeSetting>().Count(s=>clocks.Contains(s.Id)),"仍有作息或生活设置");
+                    if(db.Database.GetAppliedMigrations().Contains(LifeEventSchema.Id))
+                        Block(db.Set<LifeOccurrence>().Count(e=>clocks.Contains(e.BranchId)),"已有生活经历、候选或约定");
+                }
+                if(kind is "private" or "group")
+                    Block(db.Set<LifeJob>().Count(j=>j.RoomId==id),"仍有关联的生活请求");
+            }
             switch(kind)
             {
                 case "world": World(); break;

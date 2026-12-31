@@ -34,6 +34,7 @@ public sealed partial class GroupChat
         Writes.Run(profile,db=>{
             Check(db,id);
             Workspace.Write(db,RevokeKey(id),Guid.NewGuid().ToString("N"));
+            LifeChat.Invalidate(db,id);
             Invalidate(db,id,"stale");
             lock(previews){previews.Remove(id);reviewing.Remove(id);}
             return true;

@@ -17,6 +17,7 @@ static class ChatSmoke
             return gate;
         }
         public int Calls;
+        internal int? LifeLines;
         public TaskCompletionSource Pause()
         {
             var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -29,6 +30,13 @@ static class ChatSmoke
             Interlocked.Increment(ref Calls);
             if(Interlocked.Exchange(ref next,null) is {} gate)
                 await gate.Task.WaitAsync(TimeSpan.FromSeconds(15),token);
+            if(plan.Scenario=="life/speak" && LifeLines is int count)
+            {
+                LifeLines=null;
+                var lines=Enumerable.Range(1,count).Select(i=>$"候选{Calls}号第{i}条").ToArray();
+                yield return new(System.Text.Json.JsonSerializer.Serialize(new{lines},GroupProtocol.Wire),new(20,12,0),true);
+                yield break;
+            }
             var pause=Interlocked.Exchange(ref afterFirst,null);
             await foreach(var part in new MockCompletions().Read(plan,token))
             {

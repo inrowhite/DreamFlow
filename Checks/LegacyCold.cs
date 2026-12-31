@@ -175,11 +175,11 @@ internal static partial class LegacyCold
                 var boot=await Start(p,locked);
                 using var db=new Store(p.Database);
                 check(boot.CoreHash==Hash(Core) && boot.Attempts==0 && boot.Views.Length==2 &&
-                    db.Database.GetAppliedMigrations().Count()==22 && !db.ModelCalls.Any() &&
+                    db.Database.GetAppliedMigrations().Count()==28 && !db.ModelCalls.Any() &&
                     !db.Messages.Any() && !db.ChatMessages.Any() && !db.GroupPosts.Any() &&
                     db.Database.SqlQueryRaw<string>("PRAGMA integrity_check").AsEnumerable().Single()=="ok" &&
                     !db.Database.SqlQueryRaw<string>("PRAGMA foreign_key_check").AsEnumerable().Any(),
-                    "legacy "+phase+" schema 22, integrity, no dispatch, jobs or formal messages");
+                    "legacy "+phase+" schema 28, integrity, no dispatch, jobs or formal messages");
                 foreach(var online in Modes)
                 {
                     int i=online?1:0;

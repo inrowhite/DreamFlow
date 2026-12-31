@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ResourceReview from './ResourceReview.vue'
 import WorldPage from './WorldPage.vue'
+import ClockPanel from './ClockPanel.vue'
 import {defineAsyncComponent} from 'vue'
 import PeoplePage from './PeoplePage.vue'
 import { computed, nextTick, ref, watch } from 'vue'
@@ -13,6 +14,7 @@ import Providers from './Providers.vue'
 import Billing from './Billing.vue'
 import Agents from './Agents.vue'
 const Online=defineAsyncComponent(()=>import('./Online.vue'))
+const LifePanel=defineAsyncComponent(()=>import('./LifePanel.vue'))
 
 const tokens=getComputedStyle(document.documentElement)
 const color=(name:string)=>tokens.getPropertyValue('--'+name).trim()
@@ -33,9 +35,10 @@ const { copies, discard, recordInput, ui, module, view, current, worlds, catalog
 const worldPage = ref<InstanceType<typeof WorldPage>>()
 const peoplePage = ref<InstanceType<typeof PeoplePage>>()
 const ChatPage=defineAsyncComponent(()=>import('./ChatPage.vue'))
-const chatTarget=ref(''),chatOnline=ref(false)
+const chatTarget=ref(''),chatOnline=ref(false),chatRequest=ref(0)
 function enterChat(id:string){
   chatTarget.value=id
+  chatRequest.value++
   open(3)
   void refresh()
 }
@@ -53,6 +56,12 @@ async function beginPerson(){
   peoplePage.value?.createFromIdea()
 }
 const selectedWorld = computed(()=>catalog.value.find(w=>w.id===ui.active))
+const clock=ref<InstanceType<typeof ClockPanel>>()
+const life=ref<InstanceType<typeof LifePanel>>(),lifeBranch=ref('')
+const background=computed(()=>clock.value?.current)
+const clockStatus=computed(()=>clock.value?.status ?? '后台读取中')
+const clockTitle=computed(()=>background.value
+  ? clockStatus.value+' · '+background.value.world+' / '+background.value.name : clockStatus.value)
 async function prepareArchive(){
   return await flush() && await (window.flushChat?.()??true)
 }
@@ -80,6 +89,15 @@ window.addEventListener('keydown', e => {
   if (e.isComposing || !loaded.value) return
   const k = e.key.toLowerCase()
   tabbing.value=k==='tab'
+  if(lifeBranch.value || clock.value?.opened){
+    if(k==='escape'){
+      if(lifeBranch.value)life.value?.cancel()
+      else clock.value?.cancel()
+    }
+    else if(k!=='f11' && !(e.ctrlKey && ['s','w','f','n'].includes(k)))return
+    e.preventDefault()
+    return
+  }
   if (document.querySelector('main dialog[open],dialog.character-trial[open]')) return
   if (popup.value) {
     if (k==='escape') popup.value=''
@@ -162,8 +180,12 @@ async function backup() {
         <select aria-label="浏览分支" v-model="view.branch" :disabled="current.branches.length<2">
           <option v-for="b in current.branches" :value="b.id" :key="b.id">{{ b.name }}</option>
         </select>
-        <button data-background aria-label="后台未运行，查看状态" @click="popup='后台状态'"><Activity/><span>后台未运行</span></button>
         </div>
+        <button data-background :aria-label="clockTitle+'，查看状态'" :title="clockTitle" :class="{running:clock?.running}"
+          aria-haspopup="dialog" @click="clock?.open()">
+          <Activity/><span>{{clockStatus}}</span>
+          <span v-if="background" class="background-name"><span>{{background.world}}</span> / <span>{{background.name}}</span></span>
+        </button>
       </header>
       <nav>
         <button v-for="(item,i) in pages" :key="i" :aria-current="module===i" @click="open(i)">
@@ -214,9 +236,10 @@ async function backup() {
           </section>
         </div>
         <WorldPage v-else-if="module===0" ref="worldPage" :worlds="catalog" :current="selectedWorld"
+          :background="background" :clock-status="clockStatus" @clock="clock?.open($event)" @life="lifeBranch=$event"
           :ui="ui" :error="catalogError" :loading="listing" :refresh="refresh" :prepare-archive="prepareArchive" @open="open" @launch="launch" @begin-person="beginPerson" @chat="enterChat"/>
         <PeoplePage ref="peoplePage" v-else-if="module===1" :worlds="catalog" :error="catalogError" :refresh="refresh" :prepare-archive="prepareArchive" :context="view.world" :context-branch="view.branch" @worlds="open(0)" @chat="enterChat"/>
-        <ChatPage @catalog="refresh" @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" @worlds="open(0)" @people="open(1)" @notes="ui.panel=!ui.panel"/>
+        <ChatPage @catalog="refresh" @mode="chatOnline=$event" @settings="open(5);section='models'" v-else-if="module===3" :target="chatTarget" :request="chatRequest" @worlds="open(0)" @people="open(1)" @notes="ui.panel=!ui.panel"/>
         <section v-else class="empty">
           <img src="./horizon.svg" alt="">
           <h2>{{ page[2] }}</h2><p>{{ page[3] }}</p>
@@ -247,13 +270,12 @@ async function backup() {
         <section>
           <button aria-label="关闭" @click="popup=''"><X/></button>
           <h2 id="popup-title">{{ popup }}</h2>
-          <template v-if="popup==='后台状态'">
-            <p>未选择后台生活分支。切换浏览对象不会启动模拟。</p>
-            <p>故事时间未启用 · 主动消息 0 条 · 后台请求 0 次</p>
-          </template>
           <p v-if="popup==='保存详情'">{{ saveState }}。这里只记录工作区与随手记。人物与世界的创作草稿须单独正式保存。数据仅保存在本机，可在设置中手动备份。</p>
         </section>
       </dialog>
+      <ClockPanel ref="clock" :catalog="catalog" @worlds="open(0);ui.panel=false" @life="lifeBranch=$event"/>
+      <LifePanel v-if="lifeBranch" :key="lifeBranch" ref="life" :branch="lifeBranch" @close="lifeBranch=''"
+        @clock="clock?.open($event)" @room="enterChat" @budget="section='billing';open(5);ui.panel=false"/>
     </div>
   </n-config-provider>
 </template>

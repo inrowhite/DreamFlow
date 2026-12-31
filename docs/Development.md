@@ -9,7 +9,6 @@
 ```powershell
 git clone https://github.com/inrowhite/DreamFlow.git
 Set-Location DreamFlow
-git switch --detach v0.1.0
 npm.cmd --prefix Web ci
 node --test Web/tests/*.test.mjs
 npm.cmd --prefix Web run build
@@ -49,9 +48,33 @@ dotnet run --project Checks -c Release --no-build
 
 前三项已包含在全量中。恢复专项可单跑 `--modern-cold`、`--legacy-cold`、`--recovery-edges`、`--recovery-views`。中断测试会启动和结束专用子进程。请保留合成数据隔离，不要传入个人配置或服务密钥。
 
+v0.2 开发版请从待验证的源码目录开始，跳过克隆和切换目录。在上面的构建和数据隔离设置完成后，可单独运行以下离线检查。
+
+```powershell
+dotnet run --project Checks -c Release --no-build -- --clock
+dotnet run --project Checks -c Release --no-build -- --life
+dotnet run --project Checks -c Release --no-build -- --social
+dotnet run --project Checks -c Release --no-build -- --schema
+dotnet run --project Checks -c Release --no-build -- --rounds
+dotnet run --project Checks -c Release --no-build -- --director
+dotnet run --project Checks -c Release --no-build -- --director-race
+dotnet run --project Checks -c Release --no-build -- --director-cold
+dotnet run --project Checks -c Release --no-build -- --automatic
+```
+
+v0.2.0 使用数据库迁移 28。时钟检查包含合成电源事件。实际设备的挂起恢复和连续数日试用需要另外验证。普通桌面和便携包支持明确授权的本地自动互动，使用步骤见 [便携说明](../portable.md)。验证时仅用合成示例和本地模拟，勿配置在线服务。
+
+轮次专项检查旧事件去重、恢复停止权、限额和逐条送达。导演专项在独立进程中使用隔离模拟传输。自动互动专项通过普通服务构造器和内置模拟器检查授权代次、会话范围、撤权、限额、暂停、重复启动与冷重开。授权不存盘，普通程序禁止在线自动调用。并发及恢复检查会新建资料库、启动专用子进程并在指定节点中止，不会令电脑休眠或重启。
+
 下列检查需要交互式 Windows 桌面，逐项串行进行。请用独立目录并保持足够磁盘空间。
 
 ```powershell
+dotnet run --project Desktop -c Release --no-build -- --clock-smoke
+dotnet run --project Desktop -c Release --no-build -- --life-smoke
+dotnet run --project Desktop -c Release --no-build -- --social-smoke
+dotnet run --project Desktop -c Release --no-build -- --exit-smoke
+dotnet run --project Desktop -c Release --no-build -- --reconnect-smoke
+dotnet run --project Desktop -c Release --no-build -- --automatic-smoke
 dotnet run --project Desktop -c Release --no-build -- --journey-smoke
 dotnet run --project Desktop -c Release --no-build -- --example-smoke
 dotnet run --project Desktop -c Release --no-build -- --example-clean-smoke
@@ -59,4 +82,4 @@ dotnet run --project Desktop -c Release --no-build -- --smoke
 ./package.ps1
 ```
 
-打包脚本生成自包含的 Windows x64 程序，附带使用说明、GPL 及第三方许可，并在压缩前执行桌面冒烟。输出在 `artifacts/` 下。同名 ZIP 已存在时使用新的构建目录。CI 只运行构建和选定的无界面测试，不生成正式发布。
+打包脚本生成自包含的 Windows x64 程序，附带使用说明、GPL 及第三方许可。便携构建排除桌面测试入口，压缩前用标准启动、外部界面检查和正常退出验证。输出在 `artifacts/` 下。同名 ZIP 已存在时请换用独立源码副本。独立解压后可执行 `./package.ps1 -VerifyOnly <含有 DreamFlow.exe 的目录>` 复核。CI 只运行构建和选定的无界面测试，不生成正式发布。

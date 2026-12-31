@@ -2,10 +2,10 @@
 
 [首页](../README.md) · [模型设置](Model-Setup.md) · [数据和备份](Data-and-Backup.md)
 
-到 [v0.1.0 发布页](https://github.com/inrowhite/DreamFlow/releases/tag/v0.1.0) 的 Assets 下载 `DreamFlow-0.1.0-win-x64.zip`。名称中带 Source code 的压缩包供开发者使用。下载完成后，可在文件所在目录打开 PowerShell 核对 SHA-256，与同页 `SHA256SUMS.txt` 比较。
+到 [v0.2.0 发布页](https://github.com/inrowhite/DreamFlow/releases/tag/v0.2.0) 的 Assets 下载 `DreamFlow-0.2.0-win-x64.zip`。名称中带 Source code 的压缩包供开发者使用。下载完成后，可在文件所在目录打开 PowerShell 核对 SHA-256，与同页 `SHA256SUMS.txt` 比较。
 
 ```powershell
-Get-FileHash .\DreamFlow-0.1.0-win-x64.zip -Algorithm SHA256
+Get-FileHash .\DreamFlow-0.2.0-win-x64.zip -Algorithm SHA256
 ```
 
 完整解压，在新文件夹中运行 `DreamFlow.exe`。需要 Windows x64 和 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。升级前先阅读[备份说明](Data-and-Backup.md)。
@@ -30,6 +30,16 @@ Get-FileHash .\DreamFlow-0.1.0-win-x64.zip -Algorithm SHA256
 一个角色原型可以有不同的世界版本。把人物放进分支后，私聊和群聊可以沿用同一身份。修改原型不会自动改掉所有世界版本。想尝试完全独立的经历时，可在跨界建群时选择复制独立副本。
 
 ![私聊切换为沉浸式](images/immersive.png)
+
+<a id="automatic"></a>
+
+## 试一次托盘里的自动互动
+
+1. 在「设置 → 模拟用量与预算」确认模拟日、月额度足够，将每日后台次数设成 4，保存。这个上限只用来演示。
+2. 在「世界 → 九州仙途」选择默认生活分支，设定故事起点和现实时间，确认启用后台时钟。时钟启动后还需要单独开启互动。
+3. 从顶部后台状态打开「查看作息、事件与活动」，切换到「作者管理」。在「作息与状态」选沈清霜，设置近期关注为“巡桥”，选空闲、愿意分享的时段。允许听雨阁主动发言，确认没有免打扰。
+4. 在「自动互动」只选听雨阁，选择 30 秒检查一次，核对本地模拟、会话和预算后确认开启。关闭窗口，稍后从托盘双击打开，查看群聊、最近结果和模拟账本。
+5. 如果没有新消息，先检查人物是否忙碌、正在冷却、已经分享过当前话题或达到限额。检查间隔不保证每次都发言。试完从托盘暂停或撤销授权。完全退出后，重新启动不会沿用这次授权。
 
 ## 常见疑问
 

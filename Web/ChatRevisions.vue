@@ -11,7 +11,8 @@ type Edit={operationId:string;conversationId:string;target:Rewrite;candidate?:st
 type Impact={confirmation:string;inputs:number;replies:number;invalidates:boolean}
 const dialog=ref<HTMLDialogElement>(),record=ref<RecordView>(),target=ref<Rewrite>(),busy=ref(false)
 const message=ref(''),intent=ref<Edit>(),impact=ref<Impact>(),uncertain=ref(false),mode=ref('')
-const candidate=computed(()=>props.progress?.state==='candidate' && props.progress.target===target.value?.messageId?props.progress:undefined)
+const life=ref(false)
+const candidate=computed(()=>!life.value && props.progress?.state==='candidate' && props.progress.target===target.value?.messageId?props.progress:undefined)
 let generation=0
 function close(){generation++;dialog.value?.close();record.value=undefined;intent.value=undefined;impact.value=undefined}
 watch([()=>props.room.history,()=>props.room.last,()=>props.room.archived,connected],close)
@@ -21,6 +22,7 @@ async function open(line?:Line,retired=false){
   close()
   const seq=++generation
   target.value=undefined
+  life.value=!!line?.life
   mode.value=line?.mode??props.progress?.mode??'demo'
   busy.value=true;message.value='';uncertain.value=false
   dialog.value?.showModal()
@@ -37,7 +39,7 @@ async function open(line?:Line,retired=false){
 }
 function candidateId(){return props.progress?.target}
 function generate(){
-  if(!record.value?.trigger || !target.value || busy.value || props.room.archived || props.locked)return
+  if(life.value || !record.value?.trigger || !target.value || busy.value || props.room.archived || props.locked)return
   emit('generate',{id:crypto.randomUUID(),messageId:record.value.trigger,rewrite:target.value,state:'waiting',canRetry:true,text:'',notice:'',charge:null})
   close()
 }
@@ -90,7 +92,8 @@ defineExpose({open})
         <section v-for="edition in record.editions" :key="edition.version">
           <b>第 {{edition.version}} 版 · {{edition.current?'当前':'仅回看'}}</b><div>{{edition.text}}</div>
         </section>
-        <p v-if="room.archived">{{room.archiveReason}}</p>
+        <p v-if="life">生活发言不能重新生成。</p>
+        <p v-else-if="room.archived">{{room.archiveReason}}</p>
         <p v-else-if="record.problem">{{record.problem}}</p>
         <p v-else-if="record.trigger && (mode==='online')!==online">请先切换到{{online?'本地模拟':'在线私聊'}}再重新生成。</p>
         <p v-else-if="record.trigger && !candidate">{{progress?.state==='waiting' || progress?.state==='candidate'?'请先停止生成或处理已有候选。':'重新生成只使用原提问及此前获准的内容。原回复保留到你采纳为止。'}}</p>
@@ -103,7 +106,7 @@ defineExpose({open})
         <button v-if="candidate" data-discard :disabled="busy || locked" @click="emit('discard');close()">放弃候选</button>
         <button v-else data-delete-message :disabled="busy || locked" @click="revise()"><Trash2/>删除消息</button>
         <button v-if="candidate" class="primary" data-adopt :disabled="busy || locked" @click="revise(true)"><Check/>采纳候选</button>
-        <button v-else-if="record.trigger && !record.problem && (mode==='online')===online" data-regenerate class="primary"
+        <button v-else-if="!life && record.trigger && !record.problem && (mode==='online')===online" data-regenerate class="primary"
           :disabled="busy || locked || progress?.state==='waiting' || progress?.state==='candidate'" @click="generate"><RefreshCw/>{{online?'预览重生成':'重新生成'}}</button>
       </template>
     </footer>

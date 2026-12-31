@@ -105,7 +105,7 @@ internal static class ModernCold
         var evidence=Directory.Exists(receipts)?Directory.EnumerateFiles(receipts,"*",SearchOption.AllDirectories).Count():0;
         var raw=CallJournal.Read(parts,call.Id);
         bool locked=phase.StartsWith("lock",StringComparison.Ordinal);
-        if(db.Database.GetAppliedMigrations().Count()!=22 || db.Charges(!online).Any() ||
+        if(db.Database.GetAppliedMigrations().Count()!=28 || db.Charges(!online).Any() ||
             CallStore.NeedsReview(db,call.Id) || executor.Ledger.Capture().Incomplete ||
             !CallStore.Matches(call,charge,online) || charge.Amount!=null || charge.Usage!=null ||
             charge.Details.Origin!.Owner.ObjectId!=turn.ConversationId || quote.Estimate<=0 ||

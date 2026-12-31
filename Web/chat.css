@@ -117,6 +117,7 @@
 .chat-art .identity [data-live-usage] {display:block;color:var(--secondary);user-select:text}
 
 .speech .message-tools {display:inline-flex;vertical-align:middle;margin-left:6px;color:var(--muted);padding:1px 6px;letter-spacing:1px;font-size:12px}
+.speech .life-origin {color:var(--accent)}
 .private-chat .compare {position:absolute;top:-42px;left:15px;background:var(--action);color:var(--on-action);border-radius:18px;padding:7px 14px}
 .chat-sheet {padding:0;color:var(--ink);background:var(--raised);border:1px solid var(--edge);border-radius:16px;width:min(560px,94vw);max-height:90vh;overflow:hidden}
 .chat-sheet[open] {display:flex;flex-direction:column}

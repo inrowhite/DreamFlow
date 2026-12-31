@@ -39,6 +39,10 @@ public record Charge(Guid Id, DateOnly Day, string Snapshot, string State, strin
 }
 public record Totals(decimal Settled, decimal Held, long Tokens, int Background, int Pending);
 public record History(Charge[] Entries, Budget Budget, bool Incomplete, bool Online=false);
+internal sealed class BudgetExceeded(string message,decimal estimate) : CatalogError(message)
+{
+    internal decimal Estimate {get;}=estimate;
+}
 
 public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null, bool online=false)
 {
@@ -156,7 +160,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         return Calculate(db, request, Settings(db));
     }
 
-    static Totals Sum(IEnumerable<Charge> records)
+    static Totals Sum(IEnumerable<Charge> records,bool reserveSlots=false)
     {
         decimal paid = 0, held = 0;
         long tokens = 0;
@@ -165,7 +169,8 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         {
             if (row.State == "released") continue;
             var quote = ForBudget(row).Quote;
-            if (quote.Request.Background) background++;
+            // 预留占并发名额，只有实际发出后才显示为请求。
+            if (quote.Request.Background && (reserveSlots || row.State!="reserved")) background++;
             if (row.Amount is decimal amount) paid += amount;
             else { held += quote.Estimate; pending++; }
             if (row.Tokens is Meter m) tokens += (long)m.Input + m.Output;
@@ -173,12 +178,12 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         return new(paid, held, tokens, background, pending);
     }
 
-    (Totals Today, Totals Month) Usage(Store db, DateOnly day)
+    internal (Totals Today, Totals Month) Usage(Store db, DateOnly day,bool reserveSlots=false)
     {
         var start = Start(day);
         var end = start.AddMonths(1);
         var rows = db.Charges(online).AsNoTracking().Where(c => c.Day >= start && c.Day < end).ToArray();
-        return (Sum(rows.Where(c => c.Day == day)), Sum(rows));
+        return (Sum(rows.Where(c => c.Day == day),reserveSlots), Sum(rows,reserveSlots));
     }
 
     static object Summary(Totals totals, decimal limit) => new
@@ -213,7 +218,7 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
     // 只接受服务端重新计算后仍与预览一致的请求。重复标识绝不再次取得外发权。
     public void Reserve(Quote preview, bool confirmed) => Writes.Run(profile,db=>Reserve(db,preview,confirmed,null));
 
-    internal Charge Reserve(Store db, Quote preview, bool confirmed, CallOrigin? origin)
+    internal Charge Reserve(Store db, Quote preview, bool confirmed, CallOrigin? origin,LifeAuthority? authority=null)
     {
         var request = preview.Request;
         if (db.Charges(online).Find(request.Id) != null) throw new CatalogError("该请求已记录，请刷新查看流水。");
@@ -223,18 +228,19 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         if (quote.NeedsConfirmation && !confirmed) throw new CatalogError("费用超过提醒阈值，请先确认。");
         var now = Now;
         var day = Day(now);
-        EnsureCapacity(db,quote,budget,day);
+        EnsureCapacity(db,quote,budget,day,authority);
         return db.Charges(online).Add(new(request.Id,day,JsonSerializer.Serialize(new Attempt(quote,now,origin)),
             "reserved","准备中")).Entity;
     }
 
-    internal void CheckOnline(Store db,Quote quote)=>EnsureCapacity(db,quote,Settings(db),Day(Now));
+    internal void CheckOnline(Store db,Quote quote,LifeAuthority? authority=null)=>EnsureCapacity(db,quote,Settings(db),Day(Now),authority);
 
-    void EnsureCapacity(Store db,Quote quote,Budget budget,DateOnly day)
+    void EnsureCapacity(Store db,Quote quote,Budget budget,DateOnly day,LifeAuthority? authority)
     {
         var request=quote.Request;
-        var (today, month) = Usage(db, day);
-        if (online && (request.Provider==Guid.Empty || request.Background))
+        var (today, month) = Usage(db, day,reserveSlots:true);
+        if(authority!=null && !authority.Covers(db,this,quote))throw new CatalogError("后台授权已失效。");
+        if (online && (request.Provider==Guid.Empty || request.Background && authority==null))
             throw new CatalogError("在线模式仅支持手动选择真实模型。");
         if (online && request.Test!=null)
         {
@@ -242,13 +248,14 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
             if (budget.TestLimit<=0 || used.Settled+used.Held+quote.Estimate>budget.TestLimit)
                 throw new CatalogError("TP-03 供应商测试额度不足，请先核对已用与预留。");
         }
-        if (request.Background && Incomplete(db)) throw new CatalogError("历史用量待核对，后台已暂停。");
+        if (request.Background && (Incomplete(db) || authority!=null && db.Charges(online).Any(c=>c.State=="pending")))
+            throw new CatalogError("历史用量待核对，后台已暂停。");
         if (request.Background && today.Background >= budget.BackgroundLimit)
             throw new CatalogError("今日后台调用已达上限，仍可手动试算。");
         bool Exceeds(Totals totals, decimal limit) => totals.Settled + totals.Held >= limit ||
             totals.Settled + totals.Held + quote.Estimate > limit;
-        if (Exceeds(today, budget.Daily)) throw new CatalogError("每日硬预算不足，已阻止新增调用。");
-        if (Exceeds(month, budget.Monthly)) throw new CatalogError("每月硬预算不足，已阻止新增调用。");
+        if (Exceeds(today, budget.Daily)) throw new BudgetExceeded("每日硬预算不足，已阻止新增调用。",quote.Estimate);
+        if (Exceeds(month, budget.Monthly)) throw new BudgetExceeded("每月硬预算不足，已阻止新增调用。",quote.Estimate);
     }
 
     // 排队期间可能跨日、预算被调整或另一任务实际用量超出估价。此处已包含本次预留。
@@ -258,9 +265,10 @@ public sealed class Billing(Profile profile, Func<DateTimeOffset>? clock = null,
         var quote=row.Details.Quote;
         if (row.Day!=Day(Now) || quote.BudgetRevision!=budget.Revision)
             throw new CatalogError("计费日或预算已变化，请重新预览。");
-        var (today,month)=Usage(db,row.Day);
+        var (today,month)=Usage(db,row.Day,reserveSlots:true);
         if (today.Settled+today.Held>budget.Daily || month.Settled+month.Held>budget.Monthly ||
-            quote.Request.Background && (Incomplete(db) || today.Background>budget.BackgroundLimit))
+            quote.Request.Background && (Incomplete(db) || today.Background>budget.BackgroundLimit ||
+                row.Details.Origin?.Approval=="life-budget" && db.Charges(online).Any(c=>c.State=="pending")))
             throw new CatalogError("剩余额度已变化，请重新预览。");
         if (online && quote.Request.Test!=null)
         {

@@ -8,7 +8,7 @@
 
 [简体中文](README.md) · English
 
-[**Download v0.1.0 · Windows x64**](https://github.com/inrowhite/DreamFlow/releases/download/v0.1.0/DreamFlow-0.1.0-win-x64.zip)　·　[Quick start](#quick-start)　·　[Release notes](https://github.com/inrowhite/DreamFlow/releases/tag/v0.1.0)　·　[Roadmap](docs/Roadmap.md)
+[**Download v0.2.0 · Windows x64**](https://github.com/inrowhite/DreamFlow/releases/download/v0.2.0/DreamFlow-0.2.0-win-x64.zip)　·　[Quick start](#quick-start)　·　[Release notes](https://github.com/inrowhite/DreamFlow/releases/tag/v0.2.0)　·　[Roadmap](docs/Roadmap.md)
 
 </div>
 
@@ -35,11 +35,19 @@ DreamFlow is a desktop app for fiction writers who want to try out a scene in co
 | ![A group responds](docs/images/group.png) | ![Characters from different worlds meet](docs/images/cross-world.png) |
 | Invite replies, interrupt, or stop. Delivered messages stay in place. | Reuse an existing character instance or start an independent copy. |
 
-Screenshots show the Windows v0.1.0 app with fictional data and simulated responses. [More screenshots and steps in Chinese](docs/Getting-Started.md)
+The screenshots above show the Windows v0.1.0 app with fictional data and simulated responses. [More screenshots and steps in Chinese](docs/Getting-Started.md)
+
+## Let characters start a conversation
+
+![Qing Shuang starts a conversation in the sample group using local simulation](docs/images/automatic-local.png)
+
+Give a character a routine and a reason to speak. Select a real-time life branch, set a local simulation budget and a daily background request limit, then open **分支生活 → 作者管理 → 自动互动**. Choose which conversations to include and how often to check them.
+
+Automatic interaction is off by default and uses scripted local simulation only. No online model is called. A character may speak or stay silent. Closing the window keeps the app in the tray. Pause or revoke access at any time. Quitting ends the authorization.
 
 ## Data and online models
 
-- **Back up before upgrading.** Use 设置 → 数据与备份, then exit from the tray. The default library is `%LOCALAPPDATA%\DreamFlow`. Opening an older library can migrate it to schema 22. Older versions cannot reopen an upgraded library. Keep a separate pre-upgrade backup. The app does not yet have a full-library restore screen.
+- **Back up before upgrading.** Use 设置 → 数据与备份, then exit from the tray. The default library is `%LOCALAPPDATA%\DreamFlow`. Opening an older library can migrate it to schema 28. Older versions cannot reopen an upgraded library. Keep a separate pre-upgrade backup. The app does not yet have a full-library restore screen.
 - To try a separate library, open PowerShell in the extracted folder and run the following commands. Choose a new absolute directory outside the app folder.
 
 ```powershell
@@ -50,7 +58,7 @@ $env:DREAMFLOW_DATA = Join-Path $env:LOCALAPPDATA 'DreamFlow.Example'
 - Use **设置 → 模型供应商** to configure a provider. Enter keys in the native credential dialog. Review the recipient, permitted context and cost before sending. Provider requests may incur charges. Local simulations and online charges use separate ledgers. Check the provider's bill before retrying an interrupted request.
 - Protect local files and backups. Credentials, temporary reply fragments and receipt files are excluded from app backups. Never attach your library, API keys or private conversations to an issue.
 
-In v0.1 you initiate interactions. Autonomous routines, a novel editor, long-term memory and story checkpoints are [planned for later milestones](docs/Roadmap.md).
+Online requests require manual approval. See the [roadmap](docs/Roadmap.md) for the writing workspace, long-term memory and story checkpoints.
 
 ## Development
 

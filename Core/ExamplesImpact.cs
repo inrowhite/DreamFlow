@@ -146,6 +146,9 @@ public sealed partial class Examples
             catch(CatalogError){blockers.Add("当前身份不能核对原群。");}
         }
         Block(batch.Version!=Version,"示例版本已变化，不能套用当前批次的移除规则。");
+        Block(db.HasClocks && db.BranchClocks.Any(c=>c.Id==branch),"已设置故事时间。请单独管理世界，保留时钟与进度。");
+        Block(db.Database.GetAppliedMigrations().Contains(LifeEventSchema.Id) &&
+            db.Set<LifeOccurrence>().Any(e=>e.BranchId==branch),"已有生活经历或约定，请保留关联资料。");
         Block(archived.Count!=0,"已有单独归档的内容，保留原有归档状态。");
         Block(baseline.World!=current.World,"世界设定、分支或生活环境已变化。");
         Block(baseline.Cards!=current.Cards,"新增或修改了角色、固定版本或档案片段。");

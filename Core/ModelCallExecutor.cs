@@ -19,6 +19,8 @@ public sealed class ModelCallExecutor : IDisposable
     internal Billing Ledger { get; }
     internal CallStore Store { get; }
     internal bool Online => source is OnlineCompletions;
+    internal bool IsIsolated=>source is not OnlineCompletions remote || remote.IsIsolated;
+    internal bool IsLocalSimulation=>source is MockCompletions;
     internal Profile Profile => profile;
     internal void ValidateConnection(CompletionRequest request)
     {
@@ -34,7 +36,7 @@ public sealed class ModelCallExecutor : IDisposable
     }
 
     internal Execution Submit(CallPlan preview,bool confirmed,Func<string,bool> valid,
-        Action<CallEvent>? observe=null,Func<Task>? notify=null)
+        Action<CallEvent>? observe=null,Func<Task>? notify=null,Func<CallEvent,CancellationToken,Task>? finished=null)
     {
         var plan=preview.Freeze();
         lock (sync)
@@ -52,7 +54,7 @@ public sealed class ModelCallExecutor : IDisposable
             var stop=new CancellationTokenSource();
             var work=Task.Run(async ()=>
             {
-                try { await Generate(row.Id,plan,stop.Token,valid,observe,notify); }
+                try { await Generate(row.Id,plan,stop.Token,valid,observe,notify,finished); }
                 finally
                 {
                     lock (sync) active.Remove(row.Id);
@@ -101,7 +103,7 @@ public sealed class ModelCallExecutor : IDisposable
     };
 
     async Task Generate(Guid id,CallPlan plan,CancellationToken stop,Func<string,bool> valid,
-        Action<CallEvent>? observe,Func<Task>? notify)
+        Action<CallEvent>? observe,Func<Task>? notify,Func<CallEvent,CancellationToken,Task>? finished)
     {
         var request=plan.Request;
         var reply=new StringBuilder();
@@ -164,14 +166,14 @@ public sealed class ModelCallExecutor : IDisposable
             ValidateConnection(request);
             journal=Store.Dispatch(id,plan,stop);
             Publish(new(id,"sent",""));
-            if(Online && (plan.Owner.Purpose is CallPurpose.OnlineGroup or CallPurpose.OnlineChat or CallPurpose.CharacterTrial ||
+            if(plan.Authority!=null || Online && (plan.Owner.Purpose is CallPurpose.OnlineGroup or CallPurpose.OnlineChat or CallPurpose.CharacterTrial or CallPurpose.Life ||
                 CreationStudio.IsCreation(plan.Owner.Purpose)))
             {
                 // sent 是保守的恢复分界。排队或本机落盘期间若撤权，在进入传输前再拒绝一次。
-                using var snapshot=new DreamFlow.Core.Store(profile.Database);
+                using var snapshot=new DreamFlow.Core.Store(profile.Database){ClockTime=profile.ClockTime};
                 using var tx=snapshot.ReadSnapshot();
-                plan.Verify(snapshot,true,Ledger);
-                Ledger.Recheck(snapshot,snapshot.Charges(true).Find(plan.Quote.Request.Id)!);
+                plan.Verify(snapshot,Online,Ledger);
+                Ledger.Recheck(snapshot,snapshot.Charges(Online).Find(plan.Quote.Request.Id)!);
                 stop.ThrowIfCancellationRequested();
             }
             limit.CancelAfter(timeout);
@@ -273,7 +275,14 @@ public sealed class ModelCallExecutor : IDisposable
                     // 本机异常副本不否定已提交的数据库收件。保留原文件，启动按任务逐笔隔离。
                 }
             }
-            Publish(new(id,"finished",result,receipt,row.ResultState));
+            // 可选异步终态回调接替同步观察者处理 finished。此时模型槽已释放，收件和计量已结束。
+            var completed=new CallEvent(id,"finished",result,receipt,row.ResultState);
+            if(finished==null)Publish(completed);
+            else
+            {
+                try {await finished(completed,stop);}
+                catch(Exception){ /* 与同步观察者一致，保留已落库的收件，由恢复流程核对业务状态。 */ }
+            }
         }
         catch (Exception e) when (e is SqliteException or DbUpdateException or IOException || CallStore.IsDataError(e))
         {

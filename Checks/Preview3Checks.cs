@@ -86,7 +86,7 @@ static class Preview3Checks
                         using var live=new ModelCallExecutor(p,new OnlineCompletions(p,(_,_)=>"fixture-key",new Wire()));
                         var chat=new PrivateChat(demo,online:live);
                         using var db=new Store(p.Database);
-                        check(db.Database.GetAppliedMigrations().Count()==22 && saved==Saved(db) &&
+                        check(db.Database.GetAppliedMigrations().Count()==28 && saved==Saved(db) &&
                             chat.Page(room) is {Items.Length:4,Input.Text:"旧模拟草稿",Usage.State:"settled"} &&
                             !File.Exists(Path.Combine(p.Root,"calls")),"archive unchanged after restart "+i);
                         Reject(()=>chat.Send(unused),check,"old unused approval rejected "+i);

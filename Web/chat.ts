@@ -8,7 +8,7 @@ export type GroupDetail={limits?:string;origin:string;rules:string;stamp:string;
 export type Room={cross?:boolean;group?:boolean;editRevision?:number;detail?:GroupDetail;display:Display;unread:number;visibleLast:number;id:string;actorId:string;label:string;me:string;world:string;branch:string;edition:number
   portrait:string|null;avatar:string|null;myAvatar:string|null;recent:string|null;time:string|null;recentMode?:'online'|'demo'|'self';last:number;history:number
   archived:boolean;ownArchived:boolean;archiveReason:string|null}
-export type Line={channel?:'online'|'demo'|'self';originalTarget?:GroupTarget|null;origin?:string;senderId?:string;id:string;version:number;sequence:number;mine:boolean;label:string;avatar:string|null;text:string;time:string;mode:'demo'|'online'|'group'}
+export type Line={life?:boolean;channel?:'online'|'demo'|'self';originalTarget?:GroupTarget|null;origin?:string;senderId?:string;id:string;version:number;sequence:number;mine:boolean;label:string;avatar:string|null;text:string;time:string;mode:'demo'|'online'|'group'}
 export type Rewrite={messageId:string;version:number;history:number;last:number}
 export type GroupRewrite={target:Rewrite;line:Line}
 export type GroupResponse={operationId:string;conversationId:string;inputId:string;proof:string;confirmCost:boolean;cost?:string;approve:boolean}
